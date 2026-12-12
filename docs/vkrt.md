@@ -1,4 +1,4 @@
-# `vkrt` — CUDA-like C++23 Vulkan 1.3 Compute Runtime
+# `vkrt`: CUDA-like C++23 Vulkan 1.3 Compute Runtime
 
 Eigenständige, modell-agnostische Vulkan-1.3-Compute-Runtime hinter einer strikten Vulkan-Header-Firewall (kein `<vulkan/vulkan_raii.hpp>` in öffentlichen Headern). Linkt nur gegen `Vulkan::Vulkan`.
 
@@ -6,7 +6,7 @@ Eigenständige, modell-agnostische Vulkan-1.3-Compute-Runtime hinter einer strik
 
 - **`ComputeDevice`** ([device.hpp](device.hpp)): Device-/Queue-Verwaltung, `alloc_device<T>`, `alloc_host<T>`, `create_arena`, `launch(KernelSpec, ...)`, `launch_indirect`, `batch()`, `copy`, `fill`, `transfer_async`.
 - **`Buffer<T>` & `BufferSlice`** ([buffer.hpp](buffer.hpp)): Move-only RAII-Buffer mit 64-Bit-BDA (`DevicePtr<T>` / `DevicePtr<const T>`), `upload`/`download` und opaker `const BufferImpl* impl()` (0 ns Overhead für `copy`/`fill`/`indirect`, kein `friend`, keine BDA-Registry).
-- **`ScratchArena` & `ArenaScope`** ([arena.hpp](arena.hpp)): Linearer Bump-Suballocator (256-B-Alignment) über einen VRAM-Slab — 0 ns temporäre Allokation, automatisches Zurücksetzen am Scope-Ende.
+- **`ScratchArena` & `ArenaScope`** ([arena.hpp](arena.hpp)): Linearer Bump-Suballocator (256-B-Alignment) über einen VRAM-Slab: 0 ns temporäre Allokation, automatisches Zurücksetzen am Scope-Ende.
 - **`KernelSpec<In, Out>`** ([kernel.hpp](kernel.hpp)) & **`slang_abi.hpp`** ([slang_abi.hpp](slang_abi.hpp)): Automatisch aus SPIR-V generierte `(In, Out)`-Structs + `consteval` Scalar-Block-Layout (`<= 160 B`), Workgroup-Größe aus `[numthreads]` und typisiertes `kernel.launch(dev, grid, {.in...}, {.out...})`.
 - **`eval` & `Batch`** ([eval.hpp](eval.hpp)): Symmetrischer RAII-`Batch` für den Hotpath + `ArenaStager` (`stager.in(...)` / `stager.out_span(...)`) für "Input rein → Result raus".
 
@@ -14,7 +14,7 @@ Eigenständige, modell-agnostische Vulkan-1.3-Compute-Runtime hinter einer strik
 
 ## Beispiel 1: Automatisch generierter Kernel-Header (`spv_header_gen`)
 
-`spv_header_gen` reflektiert beim Shader-Build direkt das kompilierte `.spv`-Binary und erzeugt sowohl die Slang-Structs (`DemoAxpbyIn`, `DemoAxpbyOut`) samt `offsetof`-`static_assert`s als auch das fertige Kernel-Objekt `kDemoAxpby` — manuelle `KernelSpec<...>`-Deklarationen entfallen komplett.
+`spv_header_gen` reflektiert beim Shader-Build direkt das kompilierte `.spv`-Binary und erzeugt sowohl die Slang-Structs (`DemoAxpbyIn`, `DemoAxpbyOut`) samt `offsetof`-`static_assert`s als auch das fertige Kernel-Objekt `kDemoAxpby`. Manuelle `KernelSpec<...>`-Deklarationen entfallen komplett.
 
 ```cpp
 #include <vkrt/eval.hpp>
@@ -23,7 +23,7 @@ Eigenständige, modell-agnostische Vulkan-1.3-Compute-Runtime hinter einer strik
 
 ---
 
-## Beispiel 2: Modus A — "Input rein → Result raus" (`vkrt::eval` + `ArenaStager`)
+## Beispiel 2: Modus A ("Input rein -> Result raus" mit `vkrt::eval` + `ArenaStager`)
 
 Für Prototypen, Tests oder Pack-Helfer ohne manuelles Buffer-Management. `vkrt::eval` legt `stager.in(...)` und `stager.out_span(...)` temporär in der `ScratchArena` an, lädt hoch, dispatcht, lädt zurück und setzt die Arena automatisch zurück.
 
@@ -45,7 +45,7 @@ const bool ok = vkrt::eval(dev, arena, [&](vkrt::ArenaStager& stager) noexcept {
 
 ---
 
-## Beispiel 3: Modus B — Zero-Overhead Hotpath (`ScratchArena` + `Batch`)
+## Beispiel 3: Modus B (Zero-Overhead Hotpath mit `ScratchArena` + `Batch`)
 
 Für Decode/Prefill ohne Allokations- oder Sync-Overhead zwischen Kernels: alle Dispatches, `fill` und `copy` laufen in einem Command Buffer; `ArenaScope` gibt temporäre Zwischenpuffer in 0 ns frei.
 

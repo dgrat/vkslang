@@ -1,39 +1,35 @@
 // =============================================================================
-// vkrt_demo — "Hello World" for GPU compute with vkrt + Slang
+// vkrt_demo: "Hello World" for GPU compute with vkrt + Slang
 //
 // Purpose:
-//   Shows how to run a Slang compute shader on a Vulkan 1.3 GPU from plain C++23
-//   without touching a single Vulkan header, descriptor set, or pipeline object.
-//   The GPU computes: out[i] = 2.5 * a[i] + (-0.75) * b[i] for 4096 floats.
+//   Runs `out[i] = 2.5 * a[i] + (-0.75) * b[i]` on a Vulkan 1.3 GPU from plain
+//   C++23, with zero Vulkan headers or manual descriptor setup.
 //
-// It demonstrates the two ways to use vkrt:
-//   - Way 1 (Easy): CPU vectors in -> GPU computes -> CPU vector out (`vkrt::eval`).
-//   - Way 2 (Fast): Data stays on the GPU + multiple GPU commands are submitted
-//                   together in one batch with zero per-call allocation overhead.
+// Two ways shown:
+//   - Way 1 (Easy): CPU vectors in -> GPU runs -> CPU vector out (`vkrt::eval`).
+//   - Way 2 (Fast): Keep data on GPU + group commands in one `Batch` for low overhead.
 // =============================================================================
 
-#include <vkrt/eval.hpp>      // The vkrt runtime (zero Vulkan headers required!)
+#include <vkrt/eval.hpp>      // Runtime API (no Vulkan headers needed)
 #include "demo_axpby_spv.hpp" // Auto-generated at build time from demo.slang
 
-// Generated header location & contents:
-//   `spv_header_gen` writes this file into the CMake build tree at:
-//     <build_dir>/generated_shaders/vkrt_demo_shaders/demo_axpby_spv.hpp
-//   (more generally: <build_dir>/generated_shaders/<slang_library_target>/<kernel>_spv.hpp)
+// Generated header location:
+//   <build_dir>/generated_shaders/vkrt_demo_shaders/demo_axpby_spv.hpp
+//   (pattern: <build_dir>/generated_shaders/<slang_lib>/<kernel>_spv.hpp)
 //
-//   From `demo.slang`, it automatically reflects the `In` and `Out` structs into
-//   namespace `vkrt::slang` along with the typed kernel launcher `kDemoAxpby`:
-//     namespace vkrt::slang {
-//         struct DemoAxpbyIn  { FloatPtr a; FloatPtr b; Float2 alpha_beta; };
-//         struct DemoAxpbyOut { Span<float> dst; };
-//     }
-//     inline constexpr vkrt::KernelSpec<vkrt::slang::DemoAxpbyIn, vkrt::slang::DemoAxpbyOut> kDemoAxpby = ...;
+// Generated C++ types from `demo.slang`:
+//   namespace vkrt::slang {
+//       struct DemoAxpbyIn  { FloatPtr a; FloatPtr b; Float2 alpha_beta; };
+//       struct DemoAxpbyOut { Span<float> dst; };
+//   }
+//   inline constexpr vkrt::KernelSpec<vkrt::slang::DemoAxpbyIn, vkrt::slang::DemoAxpbyOut> kDemoAxpby = ...;
 
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <vector>
 
-// Helper: returns the largest difference between the GPU result and our CPU reference.
+// Compares GPU output against CPU reference to verify correctness.
 static float max_diff(std::span<const float> gpu, std::span<const float> cpu) noexcept {
     float worst = 0.0f;
     for (std::size_t i = 0; i < gpu.size(); ++i) {
@@ -43,11 +39,7 @@ static float max_diff(std::span<const float> gpu, std::span<const float> cpu) no
 }
 
 int main() {
-    // -------------------------------------------------------------------------
-    // Step 1: Open the GPU
-    // -------------------------------------------------------------------------
-    // Automatically picks the best Vulkan 1.3 compute GPU in the system.
-    // If `!dev`, no compatible Vulkan 1.3 GPU was found.
+    // Step 1: Open the best Vulkan 1.3 compute GPU on this machine.
     vkrt::ComputeDevice dev = vkrt::ComputeDevice::create();
     if (!dev) {
         std::fprintf(stderr, "No Vulkan 1.3 GPU found.\n");
@@ -57,39 +49,32 @@ int main() {
                 dev.name().data(),
                 static_cast<double>(dev.free_vram()) / (1024.0 * 1024.0));
 
-    // -------------------------------------------------------------------------
-    // Step 2: Prepare test data in normal CPU RAM
-    // -------------------------------------------------------------------------
+    // Step 2: Prepare input arrays and a CPU reference in host RAM.
     constexpr std::uint32_t kCount = 4096u;
     constexpr float kAlpha = 2.5f;
     constexpr float kBeta  = -0.75f;
 
     std::vector<float> a(kCount);
     std::vector<float> b(kCount);
-    std::vector<float> expected(kCount); // Reference values to verify the GPU result
+    std::vector<float> expected(kCount);
     for (std::uint32_t i = 0; i < kCount; ++i) {
         a[i] = static_cast<float>(i);
         b[i] = 10.0f;
         expected[i] = kAlpha * a[i] + kBeta * b[i];
     }
 
-    // A "ScratchArena" is a reusable chunk of temporary GPU memory (1 MiB here).
-    // Instead of slowly allocating/freeing GPU buffers over and over, we carve out
-    // temporary slices in 0 ns and rewind the whole arena in one step when done.
+    // Pre-allocate 1 MiB of temporary GPU scratch memory so we avoid slow
+    // per-call Vulkan allocations.
     vkrt::ScratchArena arena = dev.create_arena(1ULL << 20);
 
-    // How many workgroups does the shader need to cover `kCount` elements?
-    // The shader uses 256 threads/group -> grid_linear_2d computes 4096 / 256 = 16 groups.
+    // Compute how many 256-thread workgroups are needed to cover `kCount` items.
     const vkrt::Grid grid = kDemoAxpby.grid_linear_2d(kCount);
 
     // -------------------------------------------------------------------------
-    // Way 1 (Easy): "Input in -> Result out" using vkrt::eval
+    // Way 1 (Easy): Auto-stage CPU data with `vkrt::eval`
     // -------------------------------------------------------------------------
-    // Best for quick tools, tests, or one-off GPU jobs:
-    //   - `stager.in(a)` automatically uploads your CPU vector into the GPU arena.
-    //   - `stager.out_span(out_easy)` reserves GPU space and automatically downloads
-    //     the result back into `out_easy` once the shader finishes.
-    //   - When `vkrt::eval` returns, the arena is automatically reset to 0 bytes used.
+    // Use this for simple tools or one-off calls: `stager.in()` uploads inputs,
+    // `stager.out_span()` downloads results, and the arena resets when done.
     std::vector<float> out_easy(kCount, 0.0f);
     const bool ok_easy = vkrt::eval(dev, arena, [&](vkrt::ArenaStager& stager) noexcept {
         kDemoAxpby.launch(dev, grid,
@@ -106,31 +91,28 @@ int main() {
     // -------------------------------------------------------------------------
     // Way 2 (Fast): Persistent GPU buffers + ScratchArena + Batch
     // -------------------------------------------------------------------------
-    // When running many shaders in a row (e.g. a simulation or neural network),
-    // you don't want to copy over PCIe every time. Allocate persistent GPU buffers:
+    // Keep data in VRAM across many dispatches to avoid repeated PCIe copies.
     vkrt::Buffer<float> gpu_a   = dev.alloc_device<float>(kCount);
     vkrt::Buffer<float> gpu_b   = dev.alloc_device<float>(kCount);
     vkrt::Buffer<float> gpu_out = dev.alloc_device<float>(kCount);
 
-    // Upload inputs once (CPU -> GPU):
     if (!gpu_a.upload(a) || !gpu_b.upload(b)) {
         std::fprintf(stderr, "Upload to GPU failed.\n");
         return 1;
     }
 
     {
-        // `ArenaScope`: anything allocated via `scope.alloc` is freed in 0 ns
-        // at the closing `}` (it just resets an offset pointer).
+        // RAII scope: `scope` rewinds `gpu_tmp` in 0 ns when leaving `{ ... }`,
+        // so temporary VRAM cannot leak.
         vkrt::ArenaScope scope = arena.scope();
         vkrt::ArenaView<float> gpu_tmp = scope.alloc<float>(kCount);
 
-        // `Batch`: records multiple GPU commands (fill, launch, copy) into ONE submission.
-        // At the closing `}`, the destructor submits the whole batch and waits for completion.
+        // RAII batch: groups fill, launch, and copy into one GPU submit to cut
+        // driver overhead; the destructor submits and waits at `}`.
         vkrt::Batch batch = dev.batch();
-        dev.fill(gpu_tmp.slice, 0u); // Zero-initialize the temporary GPU buffer
+        dev.fill(gpu_tmp.slice, 0u);
 
-        // You can either pass `{...}` inline (like in Way 1) or construct the generated
-        // `vkrt::slang::DemoAxpbyIn` / `DemoAxpbyOut` structs as explicit variables:
+        // Pass the generated `In`/`Out` structs as variables (or inline like Way 1).
         const vkrt::slang::DemoAxpbyIn in{
             .a = gpu_a.addr(),
             .b = gpu_b.addr(),
@@ -141,10 +123,10 @@ int main() {
         };
         kDemoAxpby.launch(dev, grid, in, out);
 
-        dev.copy(gpu_tmp.slice, gpu_out.slice()); // Copy result from temp buffer to gpu_out
-    } // <- Batch is submitted & synced, and `gpu_tmp` is automatically freed here!
+        dev.copy(gpu_tmp.slice, gpu_out.slice());
+    } // RAII cleanup: `batch` submits & syncs first, then `scope` frees `gpu_tmp`.
 
-    // Download final result once (GPU -> CPU):
+    // Download the final result once from GPU to CPU.
     std::vector<float> out_fast(kCount, 0.0f);
     if (!gpu_out.download(out_fast)) {
         std::fprintf(stderr, "Download from GPU failed.\n");
@@ -153,7 +135,6 @@ int main() {
     std::printf("[vkrt_demo] Way 2 (fast): out[0]=%.2f, out[10]=%.2f | max_err=%.2e\n",
                 out_fast[0], out_fast[10], static_cast<double>(max_diff(out_fast, expected)));
 
-    // Final check: verify both ways match our CPU reference.
     if (max_diff(out_easy, expected) > 1e-5f || max_diff(out_fast, expected) > 1e-5f) {
         std::fprintf(stderr, "[vkrt_demo] ERROR: results do not match reference!\n");
         return 1;

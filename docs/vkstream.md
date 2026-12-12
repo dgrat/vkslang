@@ -1,4 +1,4 @@
-# `vkstream` — Standalone C++23 VRAM Streaming & Tiling over `vkrt`
+# `vkstream`: Standalone C++23 VRAM Streaming & Tiling over `vkrt`
 
 Eigenständige, modell-agnostische Streaming-, Caching- und Tiling-Schicht über `vkrt`. Linkt ausschließlich gegen `vkrt` (keine Anwendungs-/LLM-/Vulkan-Header-Abhängigkeiten).
 
@@ -12,7 +12,7 @@ Eigenständige, modell-agnostische Streaming-, Caching- und Tiling-Schicht über
 
 1. **Parallel nachladen (`DmaPipe`):** Große Daten werden in handliche `16 MiB`-Stücke geteilt und über zwei abwechselnde Puffer (Ping/Pong) per Multi-Thread-Kopie und GPU-Transfer-Queue geschickt. Während Stück 1 schon über PCIe zur GPU läuft, bereitet die CPU bereits Stück 2 vor. Teilen sich CPU und GPU den Speicher (z. B. iGPU/UMA), fällt der Umweg über Puffer komplett weg.
 2. **Schlauer VRAM-Cache (`HostStagingPool` + `StreamCache`):**
-   - `HostStagingPool` legt häufig gebrauchte Datenblöcke (`UnitId`) einmalig fest im gepinnten RAM ab — so kann die GPU sie später direkt per DMA abholen, ohne dass die CPU überhaupt kopieren muss.
+   - `HostStagingPool` legt häufig gebrauchte Datenblöcke (`UnitId`) einmalig fest im gepinnten RAM ab, sodass die GPU sie später direkt per DMA abholen kann, ohne dass die CPU überhaupt kopieren muss.
    - `StreamCache` verwaltet einen kleinen Pool aus VRAM-Slots (als **LRU-Cache** für "häufig Gebrauchtes behalten" oder **Ping/Pong** für sequentielles Durchstreamen). Liegt ein Block schon im VRAM (*Hit*), wird ohne Pause weitergerechnet; fehlt er (*Miss*), wartet nur die GPU per Timeline-Semaphore kurz auf das Nachladen.
    - Über `prefetch(...)` oder `SlotGuard(..., next)` startet das Laden des nächsten Blocks schon, während der aktuelle noch berechnet wird. `ScopedExpansion` leiht sich vorübergehend freien VRAM (z. B. wenn gerade weniger Arbeitspeicher gebraucht wird) für zusätzliche Cache-Slots und räumt sie am Scope-Ende automatisch wieder auf.
 3. **Automatisch in Streifen schneiden (`tiled.hpp`):** Passt ein N-D-Tensor (z. B. `[Batch, Seq, Dim]` oder 2D-Matrix) nicht auf einmal ins VRAM, berechnet `compute_strip` anhand des freien Budgets die passende Streifengröße. `stream` schiebt dann automatisch Streifen für Streifen auf die GPU, rechnet und lädt die Ergebnisse zurück (bzw. `upload_tile` / `download_tile` für 2D-Untermatrizen). Sind mehrere GPUs vorhanden, verteilt `stream_multi_gpu` die Arbeit dynamisch per Work-Stealing auf alle Karten.
