@@ -13,7 +13,20 @@
 // =============================================================================
 
 #include <vkrt/eval.hpp>      // The vkrt runtime (zero Vulkan headers required!)
-#include "demo_axpby_spv.hpp" // Auto-generated from demo.slang -> defines `kDemoAxpby`
+#include "demo_axpby_spv.hpp" // Auto-generated at build time from demo.slang
+
+// Generated header location & contents:
+//   `spv_header_gen` writes this file into the CMake build tree at:
+//     <build_dir>/generated_shaders/vkrt_demo_shaders/demo_axpby_spv.hpp
+//   (more generally: <build_dir>/generated_shaders/<slang_library_target>/<kernel>_spv.hpp)
+//
+//   From `demo.slang`, it automatically reflects the `In` and `Out` structs into
+//   namespace `vkrt::slang` along with the typed kernel launcher `kDemoAxpby`:
+//     namespace vkrt::slang {
+//         struct DemoAxpbyIn  { FloatPtr a; FloatPtr b; Float2 alpha_beta; };
+//         struct DemoAxpbyOut { Span<float> dst; };
+//     }
+//     inline constexpr vkrt::KernelSpec<vkrt::slang::DemoAxpbyIn, vkrt::slang::DemoAxpbyOut> kDemoAxpby = ...;
 
 #include <cmath>
 #include <cstdint>
@@ -115,9 +128,19 @@ int main() {
         // At the closing `}`, the destructor submits the whole batch and waits for completion.
         vkrt::Batch batch = dev.batch();
         dev.fill(gpu_tmp.slice, 0u); // Zero-initialize the temporary GPU buffer
-        kDemoAxpby.launch(dev, grid,
-                          {.a = gpu_a.addr(), .b = gpu_b.addr(), .alpha_beta = {kAlpha, kBeta}},
-                          {.dst = {gpu_tmp.slice.addr, kCount}});
+
+        // You can either pass `{...}` inline (like in Way 1) or construct the generated
+        // `vkrt::slang::DemoAxpbyIn` / `DemoAxpbyOut` structs as explicit variables:
+        const vkrt::slang::DemoAxpbyIn in{
+            .a = gpu_a.addr(),
+            .b = gpu_b.addr(),
+            .alpha_beta = {kAlpha, kBeta},
+        };
+        const vkrt::slang::DemoAxpbyOut out{
+            .dst = {gpu_tmp.slice.addr, kCount},
+        };
+        kDemoAxpby.launch(dev, grid, in, out);
+
         dev.copy(gpu_tmp.slice, gpu_out.slice()); // Copy result from temp buffer to gpu_out
     } // <- Batch is submitted & synced, and `gpu_tmp` is automatically freed here!
 
