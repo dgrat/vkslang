@@ -23,6 +23,15 @@ public struct Span<T> {
 
 // Read-only inputs passed from C++ directly via push constants.
 // `a` and `b` are real 64-bit GPU memory addresses; `alpha_beta` are two floats.
+//
+// Rules for fields inside `In` and `Out` structs:
+//   1. Every field must be at least 32 bits wide (`float`, `uint`, `int`, `T*`,
+//      `float2`, `Span<T>`, ...). Do NOT use `bool` or 16-bit types here
+//      (use `uint` flags instead) — C++ `PushArg` / `spv_header_gen` enforce this.
+//   2. Combined size of `In` + `Out` must be <= 160 bytes (`vkrt::kMaxPushBytes`),
+//      because both structs are sent directly as Vulkan push constants.
+//   3. Note: `In` = read-only vs. `Out` = writable is an architectural convention
+//      (enforced on the CPU side by `stager.in()` vs. `stager.out_span()`).
 public struct DemoAxpbyIn {
     public float* a;
     public float* b;
@@ -36,6 +45,16 @@ public struct DemoAxpbyOut {
 
 // GPU compute entry point.
 // Every dispatched workgroup runs this function on 256 threads at the same time.
+//
+// Strict `vkslang` / `spv_header_gen` entry-point contract (enforced at build time!):
+//   - You MUST pass either:
+//       * 2 `uniform` struct parameters: `(uniform MyIn input, uniform MyOut output)`
+//         -> generates `kMyKernel.launch(dev, grid, input, output)`
+//       * 1 `uniform` struct parameter:  `(uniform MyOut output)` (for in-place kernels)
+//         -> generates `kMyKernel.launch(dev, grid, output)`
+//   - 0 parameters, 3+ parameters, or loose non-struct uniforms (like `uniform uint n`)
+//     are rejected by `spv_header_gen` and will fail the build.
+//   - Register this function name in CMake with `add_kernel(<lib> demo_axpby)`.
 [shader("compute")][numthreads(256, 1, 1)]
 void demo_axpby(uint3 group_id : SV_GroupID,     // Which workgroup we are in (x, y, z)
                 uint local_id  : SV_GroupIndex,  // Which thread inside the group (0..255)
