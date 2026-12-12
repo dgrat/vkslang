@@ -1,0 +1,279 @@
+#pragma once
+
+#include <vkrt/arena.hpp>
+#include <vkrt/buffer.hpp>
+#include <vkrt/kernel.hpp>
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <span>
+#include <string_view>
+
+namespace vkrt {
+
+struct DeviceImpl;
+class ComputeDevice;
+
+// Non-movable RAII compute batch scope (symmetrical begin/flush or explicit async submit).
+class Batch final {
+public:
+    explicit Batch(ComputeDevice& dev) noexcept;
+    ~Batch() noexcept;
+
+    Batch(const Batch&) = delete;
+    Batch& operator=(const Batch&) = delete;
+    Batch(Batch&&) = delete;
+    Batch& operator=(Batch&&) = delete;
+
+    // Submits recorded work asynchronously without waiting and returns its timeline step.
+    [[nodiscard]] std::uint64_t submit_async() noexcept;
+
+    // Submits recorded work and waits for GPU completion.
+    void flush() noexcept;
+
+private:
+    ComputeDevice& _dev;
+    bool _owns_batch = false;
+    bool _submitted = false;
+};
+
+// Hardware classification of a physical Vulkan device.
+enum class DeviceKind : std::uint8_t {
+    Discrete = 0,
+    Integrated = 1,
+    Cpu = 2,
+    Other = 3,
+};
+
+// Descriptor for one zero-copy DMA copy inside a batched async transfer submission.
+struct TransferCopy {
+    BufferSlice src{};
+    BufferSlice dst{};
+};
+
+// Standalone Vulkan 1.3 compute runtime behind a strict Vulkan header firewall.
+class ComputeDevice {
+public:
+    ComputeDevice() noexcept = default;
+
+    // Returns the number of physical Vulkan devices visible on this system.
+    [[nodiscard]] static std::uint32_t device_count() noexcept;
+
+    // Returns the hardware kind of physical device device_index without creating a logical device.
+    [[nodiscard]] static DeviceKind device_kind(std::uint32_t device_index) noexcept;
+
+    // Creates a compute device on the preferred Vulkan 1.3 GPU (discrete preferred, index override optional).
+    [[nodiscard]] static ComputeDevice create(std::uint32_t device_index = UINT32_MAX) noexcept;
+
+    [[nodiscard]] explicit operator bool() const noexcept { return _impl != nullptr; }
+    [[nodiscard]] std::string_view name() const noexcept;
+    [[nodiscard]] DeviceKind kind() const noexcept;
+    [[nodiscard]] bool is_discrete() const noexcept { return kind() == DeviceKind::Discrete; }
+    [[nodiscard]] std::uint32_t subgroup_size() const noexcept;
+    [[nodiscard]] std::uint32_t max_shared_mem() const noexcept;
+    [[nodiscard]] bool has_coopmat() const noexcept;
+    [[nodiscard]] bool has_coopmat_fp32() const noexcept;
+    [[nodiscard]] bool has_memory_budget() const noexcept;
+    [[nodiscard]] bool has_dedicated_transfer() const noexcept;
+    [[nodiscard]] std::size_t free_vram() const noexcept;
+    [[nodiscard]] std::size_t free_host_ram() const noexcept;
+
+    // Allocates raw device-local GPU memory with a 64-bit BDA (and optional indirect dispatch usage).
+    [[nodiscard]] RawBuffer alloc_raw_device(std::size_t byte_len, bool indirect = false) noexcept;
+
+    // Allocates raw host-visible pinned RAM with a 64-bit BDA (avoiding VRAM on discrete GPUs).
+    [[nodiscard]] RawBuffer alloc_raw_host(std::size_t byte_len) noexcept;
+
+    // Allocates a typed device-local GPU buffer of count elements.
+    template <typename T>
+        requires std::is_trivially_copyable_v<T>
+    [[nodiscard]] Buffer<T> alloc_device(std::size_t count, bool indirect = false) noexcept {
+        return Buffer<T>{alloc_raw_device(count * sizeof(T), indirect)};
+    }
+
+    // Allocates a typed host-visible pinned GPU buffer of count elements.
+    template <typename T>
+        requires std::is_trivially_copyable_v<T>
+    [[nodiscard]] Buffer<T> alloc_host(std::size_t count) noexcept {
+        return Buffer<T>{alloc_raw_host(count * sizeof(T))};
+    }
+
+    // Allocates a linear ScratchArena of byte_len bytes in device-local VRAM.
+    [[nodiscard]] ScratchArena create_arena(std::size_t byte_len, bool indirect = false) noexcept {
+        return ScratchArena{alloc_raw_device(byte_len, indirect)};
+    }
+
+    // Returns true if spec compiles into a valid compute pipeline on this device (cached per spec).
+    template <PushStruct... Blocks>
+    [[nodiscard]] bool can_compile(const KernelSpec<Blocks...>& spec) noexcept {
+        const std::uint32_t slot = resolve_kernel(spec.spirv, KernelSpec<Blocks...>::kPushBytes,
+                                                  spec.name, spec.pin_subgroup);
+        return slot != UINT32_MAX && probe_pipeline(slot);
+    }
+
+    // Dispatches a structured (In, Out) compute kernel directly on grid in O(1).
+    template <PushStruct In, PushStruct Out>
+    void launch(const KernelSpec<In, Out>& spec, Grid grid, DispatchOpts opts,
+                const std::type_identity_t<In>& input, const std::type_identity_t<Out>& output) noexcept {
+        const std::uint32_t slot = resolve_kernel(spec.spirv, KernelSpec<In, Out>::kPushBytes,
+                                                  spec.name, spec.pin_subgroup);
+        if (slot == UINT32_MAX) return;
+        dispatch_raw(*this, slot, ScalarPush::pack<In, Out>(input, output), grid, BufferSlice{}, opts);
+    }
+
+    // Dispatches a structured (In, Out) compute kernel directly on grid with default barrier options.
+    template <PushStruct In, PushStruct Out>
+    void launch(const KernelSpec<In, Out>& spec, Grid grid,
+                const std::type_identity_t<In>& input, const std::type_identity_t<Out>& output) noexcept {
+        launch(spec, grid, DispatchOpts{}, input, output);
+    }
+
+    // Dispatches a pure single-buffer in-place (Out) compute kernel directly on grid in O(1).
+    template <PushStruct Out>
+    void launch(const KernelSpec<Out>& spec, Grid grid, DispatchOpts opts,
+                const std::type_identity_t<Out>& output) noexcept {
+        const std::uint32_t slot = resolve_kernel(spec.spirv, KernelSpec<Out>::kPushBytes,
+                                                  spec.name, spec.pin_subgroup);
+        if (slot == UINT32_MAX) return;
+        dispatch_raw(*this, slot, ScalarPush::pack<Out>(output), grid, BufferSlice{}, opts);
+    }
+
+    // Dispatches a pure single-buffer in-place (Out) compute kernel with default barrier options.
+    template <PushStruct Out>
+    void launch(const KernelSpec<Out>& spec, Grid grid, const std::type_identity_t<Out>& output) noexcept {
+        launch(spec, grid, DispatchOpts{}, output);
+    }
+
+    // Dispatches a structured (In, Out) compute kernel indirectly using indirect_slice in O(1).
+    template <PushStruct In, PushStruct Out>
+    void launch_indirect(const KernelSpec<In, Out>& spec, BufferSlice indirect_slice, DispatchOpts opts,
+                         const std::type_identity_t<In>& input, const std::type_identity_t<Out>& output) noexcept {
+        if (indirect_slice.empty()) return;
+        const std::uint32_t slot = resolve_kernel(spec.spirv, KernelSpec<In, Out>::kPushBytes,
+                                                  spec.name, spec.pin_subgroup);
+        if (slot == UINT32_MAX) return;
+        dispatch_raw(*this, slot, ScalarPush::pack<In, Out>(input, output), Grid{1u, 1u, 1u}, indirect_slice, opts);
+    }
+
+    // Dispatches a structured (In, Out) compute kernel indirectly with default barrier options.
+    template <PushStruct In, PushStruct Out>
+    void launch_indirect(const KernelSpec<In, Out>& spec, BufferSlice indirect_slice,
+                         const std::type_identity_t<In>& input, const std::type_identity_t<Out>& output) noexcept {
+        launch_indirect(spec, indirect_slice, DispatchOpts{}, input, output);
+    }
+
+    // Opens a scoped compute batch that automatically flushes on destruction.
+    [[nodiscard]] Batch batch() noexcept { return Batch{*this}; }
+
+    // Manual batch lifecycle controls (prefer RAII Batch where possible).
+    void begin_batch() noexcept;
+    [[nodiscard]] bool is_batching() const noexcept;
+    [[nodiscard]] std::uint64_t submit_batch_async() noexcept;
+    void flush_batch() noexcept;
+    // Submits any open batch (synchronously when wait=true) and immediately reopens a fresh batch.
+    std::uint64_t split_batch(bool wait = false) noexcept;
+    [[nodiscard]] std::uint64_t compute_step() const noexcept;
+
+    // Blocks the calling thread until compute_timeline reaches timeline_step.
+    void wait_compute(std::uint64_t timeline_step) noexcept;
+
+    // Fills a 4-byte-aligned GPU buffer slice with a 32-bit pattern inside the active batch.
+    void fill(BufferSlice dst, std::uint32_t pattern = 0u, bool barrier_after = true) noexcept;
+
+    // Copies bytes between two GPU buffer slices inside the active batch (or as a one-shot transfer).
+    void copy(BufferSlice src, BufferSlice dst, bool barrier_after = true, bool barrier_before = false) noexcept;
+
+    // Copies multiple GPU buffer slice pairs inside the active batch (or as a one-shot transfer).
+    void copy(std::span<const TransferCopy> copies, bool barrier_after = true, bool barrier_before = false) noexcept;
+
+    // Submits a batch of async transfer-queue copies signaling timeline_step (waiting on optional compute step).
+    [[nodiscard]] bool transfer_async(std::span<const TransferCopy> copies,
+                                      std::uint64_t timeline_step,
+                                      std::uint64_t wait_compute_step = 0) noexcept;
+
+    // Blocks the calling thread until transfer_timeline reaches timeline_step.
+    void wait_transfer(std::uint64_t timeline_step) noexcept;
+
+    // Makes the next compute submission wait on the GPU until timeline_step has completed on the transfer queue.
+    void wait_transfer_on_gpu(std::uint64_t timeline_step) noexcept;
+
+    // Internal opaque backend accessor (incomplete type outside src/vkrt/).
+    [[nodiscard]] DeviceImpl* impl() noexcept { return _impl.get(); }
+
+private:
+    struct DeviceDeleter {
+        // Destroys the isolated Vulkan device, queues, and compiled shader pipelines.
+        void operator()(DeviceImpl* ptr) const noexcept;
+    };
+
+    explicit ComputeDevice(std::unique_ptr<DeviceImpl> impl) noexcept;
+
+    // Resolves a SPIR-V kernel in O(1) via the device LUT, registering it on first sight.
+    [[nodiscard]] std::uint32_t resolve_kernel(std::span<const std::uint32_t> spirv,
+                                               std::uint32_t push_bytes,
+                                               const char* name,
+                                               bool pin_subgroup) noexcept;
+
+    // Ensures pipeline slot is compiled and returns true if pipeline creation succeeded.
+    [[nodiscard]] bool probe_pipeline(std::uint32_t slot) noexcept;
+
+    std::unique_ptr<DeviceImpl, DeviceDeleter> _impl{};
+};
+
+inline Batch::Batch(ComputeDevice& dev) noexcept
+    : _dev(dev), _owns_batch(!dev.is_batching()) {
+    if (_owns_batch) _dev.begin_batch();
+}
+
+inline Batch::~Batch() noexcept {
+    if (_owns_batch && !_submitted) _dev.flush_batch();
+}
+
+inline std::uint64_t Batch::submit_async() noexcept {
+    if (!_owns_batch || _submitted) return _dev.compute_step();
+    _submitted = true;
+    return _dev.submit_batch_async();
+}
+
+inline void Batch::flush() noexcept {
+    if (!_owns_batch || _submitted) return;
+    _submitted = true;
+    _dev.flush_batch();
+}
+
+template <PushStruct In, PushStruct Out>
+inline void KernelSpec<In, Out>::launch(ComputeDevice& dev, Grid grid,
+                                        const In& input, const Out& output) const noexcept {
+    dev.launch(*this, grid, input, output);
+}
+
+template <PushStruct In, PushStruct Out>
+inline void KernelSpec<In, Out>::launch(ComputeDevice& dev, Grid grid, DispatchOpts opts,
+                                        const In& input, const Out& output) const noexcept {
+    dev.launch(*this, grid, opts, input, output);
+}
+
+template <PushStruct In, PushStruct Out>
+inline void KernelSpec<In, Out>::launch_indirect(ComputeDevice& dev, BufferSlice indirect_slice,
+                                                 const In& input, const Out& output) const noexcept {
+    dev.launch_indirect(*this, indirect_slice, input, output);
+}
+
+template <PushStruct In, PushStruct Out>
+inline void KernelSpec<In, Out>::launch_indirect(ComputeDevice& dev, BufferSlice indirect_slice, DispatchOpts opts,
+                                                 const In& input, const Out& output) const noexcept {
+    dev.launch_indirect(*this, indirect_slice, opts, input, output);
+}
+
+template <PushStruct Out>
+inline void KernelSpec<Out>::launch(ComputeDevice& dev, Grid grid, const Out& output) const noexcept {
+    dev.launch(*this, grid, output);
+}
+
+template <PushStruct Out>
+inline void KernelSpec<Out>::launch(ComputeDevice& dev, Grid grid, DispatchOpts opts, const Out& output) const noexcept {
+    dev.launch(*this, grid, opts, output);
+}
+
+} // namespace vkrt
