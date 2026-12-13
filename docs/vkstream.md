@@ -38,12 +38,12 @@ std::vector<std::byte> host_blob(64ULL << 20); // 64 MiB im RAM
 vkrt::RawBuffer vram_dst = dev.alloc_raw_device(host_blob.size()); // 64 MiB im VRAM
 
 // 3. Wie viele 16-MiB-Häppchen braucht die Pipeline? (Bei 64 MiB: 4 Schritte; bei iGPU/UMA: 1)
-//    .slice() = "Zeiger+Größe auf das gesamte Ziel im VRAM" (wie std::span für GPU-Speicher).
-const std::uint64_t steps = pipe.required_steps(host_blob.size(), vram_dst.slice());
+//    `vram_dst` konvertiert implizit in einen `BufferSlice` ("Zeiger+Größe im VRAM", wie std::span).
+const std::uint64_t steps = pipe.required_steps(host_blob.size(), vram_dst);
 
 // 4. Kopieren im Hintergrund starten: CPU schaufelt schon Häppchen 2, während Häppchen 1 über PCIe fliegt.
 //    Wir zählen die Stoppuhr-Schritte von 1 bis `steps`.
-if (pipe.stream_async(host_blob, vram_dst.slice(), 1ULL, steps)) {
+if (pipe.stream_async(host_blob, vram_dst, 1ULL, steps)) {
     // 5. Der GPU sagen: "Rechne erst weiter, wenn Transfer-Schritt `steps` fertig angekommen ist!"
     //    (Die CPU blockiert hier NICHT, sondern darf schon nächste Shader einreihen.)
     dev.wait_transfer_on_gpu(steps);
@@ -105,11 +105,11 @@ vkrt::Buffer<float> d_out = dev.alloc_device<float>(std::size_t{strip} * out_3d.
 // 4. Den kompletten 3D-Tensor automatisch Scheiben-weise durch die GPU schieben:
 //    Pro Chunk macht `stream` automatisch: upload(slices) -> compute(beg, len) -> download(slices).
 const bool ok = vkstream::stream(
-    in_3d, out_3d, strip, d_in.slice(), d_out.slice(),
+    in_3d, out_3d, strip, d_in, d_out,
     [&](std::uint32_t /*beg*/, std::uint32_t len) noexcept {
-        const std::size_t bytes = std::size_t{len} * in_3d.slice_bytes();
+        const std::size_t elems = std::size_t{len} * in_3d.slice_elems();
         vkrt::Batch batch = dev.batch(); // Kommandos sammeln, am `}` automatisch ausführen
-        dev.copy(d_in.slice(0, bytes), d_out.slice(0, bytes));
+        dev.copy(d_in.slice(0, elems), d_out.slice(0, elems));
     });
 ```
 

@@ -4,11 +4,13 @@
 #include <vkrt/buffer.hpp>
 #include <vkrt/kernel.hpp>
 
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <span>
 #include <string_view>
+#include <type_traits>
 
 namespace vkrt {
 
@@ -36,6 +38,39 @@ private:
     ComputeDevice& _dev;
     bool _owns_batch = false;
     bool _submitted = false;
+};
+
+// Non-movable synchronous RAII compute batch + ScratchArena scope (flushes GPU work before rewinding arena).
+class ArenaBatch final {
+public:
+    ArenaBatch(ComputeDevice& dev, ScratchArena& arena) noexcept;
+    ~ArenaBatch() noexcept;
+
+    ArenaBatch(const ArenaBatch&) = delete;
+    ArenaBatch& operator=(const ArenaBatch&) = delete;
+    ArenaBatch(ArenaBatch&&) = delete;
+    ArenaBatch& operator=(ArenaBatch&&) = delete;
+
+    // Allocates count uninitialized elements of T from the arena with 256-byte alignment (0 ns bump).
+    template <typename T>
+        requires std::is_trivially_copyable_v<T>
+    [[nodiscard]] ArenaView<T> alloc(std::size_t count) noexcept {
+        return _scope.alloc<T>(count);
+    }
+
+    // Allocates count 4-byte elements of T from the arena and fills them with init inside this batch.
+    template <typename T>
+        requires (std::is_trivially_copyable_v<T> && sizeof(T) == 4u)
+    [[nodiscard]] ArenaView<T> alloc(std::size_t count, std::type_identity_t<T> init,
+                                     bool barrier_after = true) noexcept;
+
+    // Submits recorded work and waits for GPU completion while keeping the arena scope active.
+    void flush() noexcept;
+
+private:
+    ComputeDevice& _dev;
+    ArenaScope _scope;
+    bool _owns_batch = false;
 };
 
 // Hardware classification of a physical Vulkan device.
@@ -176,6 +211,9 @@ public:
     // Opens a scoped compute batch that automatically flushes on destruction.
     [[nodiscard]] Batch batch() noexcept { return Batch{*this}; }
 
+    // Opens a scoped synchronous compute batch + ScratchArena frame (flushes before rewinding arena).
+    [[nodiscard]] ArenaBatch batch(ScratchArena& arena) noexcept { return ArenaBatch{*this, arena}; }
+
     // Manual batch lifecycle controls (prefer RAII Batch where possible).
     void begin_batch() noexcept;
     [[nodiscard]] bool is_batching() const noexcept;
@@ -250,6 +288,32 @@ inline void Batch::flush() noexcept {
     if (!_owns_batch || _submitted) return;
     _submitted = true;
     _dev.flush_batch();
+}
+
+inline ArenaBatch::ArenaBatch(ComputeDevice& dev, ScratchArena& arena) noexcept
+    : _dev(dev), _scope(arena), _owns_batch(!dev.is_batching()) {
+    if (_owns_batch) _dev.begin_batch();
+}
+
+inline ArenaBatch::~ArenaBatch() noexcept {
+    flush();
+}
+
+template <typename T>
+    requires (std::is_trivially_copyable_v<T> && sizeof(T) == 4u)
+inline ArenaView<T> ArenaBatch::alloc(std::size_t count, std::type_identity_t<T> init,
+                                      bool barrier_after) noexcept {
+    ArenaView<T> view = _scope.alloc<T>(count);
+    if (!view.empty()) _dev.fill(view.slice, std::bit_cast<std::uint32_t>(init), barrier_after);
+    return view;
+}
+
+inline void ArenaBatch::flush() noexcept {
+    if (_owns_batch) {
+        _dev.flush_batch();
+    } else {
+        (void)_dev.split_batch(true);
+    }
 }
 
 template <PushStruct... Blocks>

@@ -43,10 +43,10 @@ int main() {
         vkstream::DmaPipe pipe{dev};
 
         // Compute how many timeline steps this transfer needs (here: 2 chunks).
-        const std::uint64_t steps = pipe.required_steps(kBlobBytes, gpu_dst.slice());
+        const std::uint64_t steps = pipe.required_steps(kBlobBytes, gpu_dst);
 
         // Start async upload on the transfer queue (steps 1 .. steps).
-        if (!pipe.stream_async(host_data, gpu_dst.slice(), 1ULL, steps)) {
+        if (!pipe.stream_async(host_data, gpu_dst, 1ULL, steps)) {
             std::fprintf(stderr, "Example 1 (DmaPipe) failed.\n");
             return 1;
         }
@@ -132,12 +132,12 @@ int main() {
         vkrt::Buffer<float> gpu_out = dev.alloc_device<float>(std::size_t{strip} * out_3d.slice_elems());
 
         const bool ok = vkstream::stream(
-            in_3d, out_3d, strip, gpu_in.slice(), gpu_out.slice(),
+            in_3d, out_3d, strip, gpu_in, gpu_out,
             [&](std::uint32_t /*start_slice*/, std::uint32_t num_slices) noexcept {
                 // Runs once per strip on GPU (we copy in -> out instead of a custom shader).
-                const std::size_t bytes = std::size_t{num_slices} * in_3d.slice_bytes();
+                const std::size_t elems = std::size_t{num_slices} * in_3d.slice_elems();
                 vkrt::Batch batch = dev.batch(); // RAII: submits & waits at `}`
-                dev.copy(gpu_in.slice(0u, bytes), gpu_out.slice(0u, bytes));
+                dev.copy(gpu_in.slice(0u, elems), gpu_out.slice(0u, elems));
             });
 
         if (!ok || std::memcmp(host_in.data(), host_out.data(), in_3d.bytes()) != 0) {

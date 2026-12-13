@@ -26,7 +26,24 @@ struct ArenaView {
     [[nodiscard]] constexpr std::size_t bytes() const noexcept { return slice.bytes; }
     [[nodiscard]] constexpr DevicePtr<T> ptr() const noexcept { return DevicePtr<T>{slice.addr}; }
     [[nodiscard]] constexpr DevicePtr<const T> cptr() const noexcept { return DevicePtr<const T>{slice.addr}; }
+
+    // Returns a Slang Span<T> covering [elem_offset, elem_offset + elem_count) (0 = remainder).
+    [[nodiscard]] constexpr slang::Span<std::remove_cv_t<T>> span(std::size_t elem_offset = 0,
+                                                                  std::size_t elem_count = 0) const noexcept {
+        assert(elem_offset <= count && "ArenaView::span offset out of bounds");
+        const std::size_t avail = count - elem_offset;
+        const std::size_t len = (elem_count == 0) ? avail : elem_count;
+        assert(len <= avail && len <= UINT32_MAX && "ArenaView::span length out of bounds");
+        return {slice.addr + elem_offset * sizeof(T), static_cast<std::uint32_t>(len)};
+    }
+
+    // Implicitly views an ArenaView<T> as a BufferSlice or Slang Span<T>.
+    constexpr operator BufferSlice() const noexcept { return slice; }
+    constexpr operator slang::Span<std::remove_cv_t<T>>() const noexcept { return span(); }
 };
+
+static_assert(std::is_convertible_v<ArenaView<float>, BufferSlice>);
+static_assert(std::is_convertible_v<ArenaView<float>, slang::Span<float>>);
 
 class ScratchArena;
 

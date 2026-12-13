@@ -25,6 +25,7 @@
 //   struct DemoAxpbyArgs { DemoAxpbyIn input; DemoAxpbyOut output; };
 //   inline constexpr vkrt::Kernel<DemoAxpbyArgs, DemoAxpbyIn_t, DemoAxpbyOut_t> kDemoAxpby = ...;
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -104,16 +105,14 @@ int main() {
         return 1;
     }
 
-    {
-        // RAII scope: `scope` rewinds `gpu_tmp` in 0 ns when leaving `{ ... }`,
-        // so temporary VRAM cannot leak.
-        vkrt::ArenaScope scope = arena.scope();
-        vkrt::ArenaView<float> gpu_tmp = scope.alloc<float>(kCount);
+    constexpr std::uint32_t kQuarter  = kCount / 4u;
+    constexpr std::uint32_t kQ3Offset = 2u * kQuarter;
 
-        // RAII batch: groups fill, launch, and copy into one GPU submit to cut
-        // driver overhead; the destructor submits and waits at `}`.
-        vkrt::Batch batch = dev.batch();
-        dev.fill(gpu_tmp.slice, 0u);
+    {
+        // Combined RAII guard: opens a compute batch + ArenaScope in guaranteed order
+        // (flushes & waits for GPU completion first, then rewinds `gpu_tmp` in 0 ns).
+        vkrt::ArenaBatch guard = dev.batch(arena);
+        vkrt::ArenaView<float> gpu_tmp = guard.alloc<float>(kCount, 0.0f);
 
         // Parameter style 2 (dynamic `Args`): populate or update named shader parameters
         // (`args.input`, `args.output`, or `DemoAxpbyIn_t` / `DemoAxpbyOut_t`) at runtime.
@@ -121,11 +120,17 @@ int main() {
         args.input.a          = gpu_a.addr();
         args.input.b          = gpu_b.addr();
         args.input.alpha_beta = {kAlpha, kBeta};
-        args.output.dst       = {gpu_tmp.slice.addr, kCount};
+        args.output.dst       = gpu_tmp;
         kDemoAxpby.launch(dev, grid, args);
 
-        dev.copy(gpu_tmp.slice, gpu_out.slice());
-    } // RAII cleanup: `batch` submits & syncs first, then `scope` frees `gpu_tmp`.
+        // Partial copy example: zero all of `gpu_out`, then copy only Q3 [2048, 3072).
+        // Layout: [ Q1 | Q2 | Q3 | Q4 ] -> [ 0 | 0 | Q3 | 0 ].
+        auto q3in_slice  = gpu_tmp.slice.subslice(kQ3Offset * sizeof(float), kQuarter * sizeof(float));
+        auto q3out_slice = gpu_out.slice(kQ3Offset, kQuarter);
+
+        dev.fill(gpu_out, 0u); // Zero out everything
+        dev.copy(q3in_slice, q3out_slice);
+    }
 
     // Download the final result once from GPU to CPU.
     std::vector<float> out_fast(kCount, 0.0f);
@@ -133,10 +138,16 @@ int main() {
         std::fprintf(stderr, "Download from GPU failed.\n");
         return 1;
     }
-    std::printf("[vkrt_demo] Way 2 (fast): out[0]=%.2f, out[10]=%.2f | max_err=%.2e\n",
-                out_fast[0], out_fast[10], static_cast<double>(max_diff(out_fast, expected)));
 
-    if (max_diff(out_easy, expected) > 1e-5f || max_diff(out_fast, expected) > 1e-5f) {
+    std::vector<float> expected_q3_only(kCount, 0.0f);
+    std::copy_n(expected.begin() + kQ3Offset, kQuarter, expected_q3_only.begin() + kQ3Offset);
+    const float err_easy = max_diff(out_easy, expected);
+    const float err_fast = max_diff(out_fast, expected_q3_only);
+
+    std::printf("[vkrt_demo] Way 2 (fast, Q3 only): out[0]=%.2f, out[%u]=%.2f | max_err=%.2e\n",
+                out_fast[0], kQ3Offset, out_fast[kQ3Offset], static_cast<double>(err_fast));
+
+    if (err_easy > 1e-5f || err_fast > 1e-5f) {
         std::fprintf(stderr, "[vkrt_demo] ERROR: results do not match reference!\n");
         return 1;
     }

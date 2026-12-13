@@ -11,6 +11,25 @@
 
 namespace vkrt {
 
+namespace slang {
+
+// 64-bit PhysicalStorageBuffer device address matching Slang pointer layout.
+using DeviceAddr = std::uint64_t;
+
+// 1D contiguous BDA span matching Slang Span<T> (12 B scalar layout, no tail padding).
+template <typename T = float>
+struct Span {
+    static constexpr std::uint32_t kScalarBytes = 12u;
+    static constexpr std::uint32_t kScalarAlign = 8u;
+    DeviceAddr data = 0;
+    std::uint32_t len = 0u;
+};
+
+static_assert(offsetof(Span<float>, data) == 0u && offsetof(Span<float>, len) == 8u);
+static_assert(std::is_aggregate_v<Span<float>> && std::is_trivially_copyable_v<Span<float>>);
+
+} // namespace slang
+
 struct BufferImpl;
 
 // Typed 64-bit GPU Buffer Device Address (0 overhead, compile-time element & const safety).
@@ -115,6 +134,10 @@ public:
         return BufferSlice{_impl.get(), byte_offset, len, _addr + byte_offset};
     }
 
+    // Implicitly views an lvalue RawBuffer as a full-range BufferSlice (rvalues deleted to prevent dangling).
+    operator BufferSlice() const & noexcept { return slice(); }
+    operator BufferSlice() const && = delete;
+
     // Copies host bytes into this buffer synchronously.
     [[nodiscard]] bool upload(std::span<const std::byte> src, std::size_t dst_offset = 0) noexcept {
         return slice().upload(src, dst_offset);
@@ -190,6 +213,23 @@ public:
         return _raw.slice(elem_offset * sizeof(T), elem_count * sizeof(T));
     }
 
+    // Returns a Slang Span<T> covering [elem_offset, elem_offset + elem_count) (0 = remainder).
+    [[nodiscard]] slang::Span<std::remove_cv_t<T>> span(std::size_t elem_offset = 0,
+                                                        std::size_t elem_count = 0) const noexcept {
+        const std::size_t total = size();
+        assert(elem_offset <= total && "Buffer::span offset out of bounds");
+        const std::size_t avail = total - elem_offset;
+        const std::size_t len = (elem_count == 0) ? avail : elem_count;
+        assert(len <= avail && len <= UINT32_MAX && "Buffer::span length out of bounds");
+        return {_raw.addr() + elem_offset * sizeof(T), static_cast<std::uint32_t>(len)};
+    }
+
+    // Implicitly views an lvalue Buffer<T> as a BufferSlice or Slang Span<T> (rvalues deleted to prevent dangling).
+    operator BufferSlice() const & noexcept { return slice(); }
+    operator BufferSlice() const && = delete;
+    operator slang::Span<std::remove_cv_t<T>>() const & noexcept { return span(); }
+    operator slang::Span<std::remove_cv_t<T>>() const && = delete;
+
     // Uploads elements from host memory synchronously.
     [[nodiscard]] bool upload(std::span<const T> src, std::size_t elem_offset = 0) noexcept {
         return _raw.upload(std::as_bytes(src), elem_offset * sizeof(T));
@@ -203,5 +243,12 @@ public:
 private:
     RawBuffer _raw{};
 };
+
+static_assert(std::is_convertible_v<const RawBuffer&, BufferSlice>);
+static_assert(!std::is_convertible_v<RawBuffer&&, BufferSlice>);
+static_assert(std::is_convertible_v<const Buffer<float>&, BufferSlice>);
+static_assert(!std::is_convertible_v<Buffer<float>&&, BufferSlice>);
+static_assert(std::is_convertible_v<const Buffer<float>&, slang::Span<float>>);
+static_assert(!std::is_convertible_v<Buffer<float>&&, slang::Span<float>>);
 
 } // namespace vkrt

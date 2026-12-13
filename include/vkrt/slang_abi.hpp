@@ -9,7 +9,7 @@
 namespace vkrt::slang {
 
 // Readable 64-bit PhysicalStorageBuffer pointer aliases preserving pointee types in IntelliSense.
-using DeviceAddr = std::uint64_t;
+// DeviceAddr and Span<T> are defined in <vkrt/buffer.hpp> and re-exposed in vkrt::slang.
 using FloatPtr   = std::uint64_t;
 using Float2Ptr  = std::uint64_t;
 using Float3Ptr  = std::uint64_t;
@@ -90,15 +90,6 @@ static_assert(sizeof(Int2) == 8u && alignof(Int2) == 4u);
 static_assert(sizeof(Int3) == 12u && alignof(Int3) == 4u);
 static_assert(sizeof(Int4) == 16u && alignof(Int4) == 4u);
 
-// 1D contiguous BDA span matching Slang Span<T> (12 B scalar layout, no tail padding).
-template <typename T = float>
-struct Span {
-    static constexpr std::uint32_t kScalarBytes = 12u;
-    static constexpr std::uint32_t kScalarAlign = 8u;
-    DeviceAddr data = 0;
-    std::uint32_t len = 0u;
-};
-
 // 2D row-major BDA matrix view matching Slang MatrixView<T> (16 B scalar layout).
 template <typename T = float>
 struct MatrixView {
@@ -135,7 +126,6 @@ struct MatrixView {
 };
 
 static_assert(sizeof(MatrixView<float>) == 16u && std::is_trivially_copyable_v<MatrixView<float>>);
-static_assert(offsetof(Span<float>, data) == 0u && offsetof(Span<float>, len) == 8u);
 static_assert(offsetof(MatrixView<float>, data) == 0u && offsetof(MatrixView<float>, rows) == 8u &&
               offsetof(MatrixView<float>, cols) == 12u);
 
