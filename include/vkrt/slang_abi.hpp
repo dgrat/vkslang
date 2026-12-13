@@ -12,6 +12,7 @@ namespace vkrt::slang {
 using DeviceAddr = std::uint64_t;
 using FloatPtr   = std::uint64_t;
 using Float2Ptr  = std::uint64_t;
+using Float3Ptr  = std::uint64_t;
 using Float4Ptr  = std::uint64_t;
 using HalfPtr    = std::uint64_t;
 using Bf16Ptr    = std::uint64_t;
@@ -21,12 +22,19 @@ using U32Ptr     = std::uint64_t;
 using I32Ptr     = std::uint64_t;
 using U64Ptr     = std::uint64_t;
 using Uvec2Ptr   = std::uint64_t;
+using Uvec3Ptr   = std::uint64_t;
 using Uvec4Ptr   = std::uint64_t;
 
 // 4-byte-aligned vector PODs matching Vulkan -fvk-use-scalar-layout.
 struct Float2 {
     float x = 0.0f;
     float y = 0.0f;
+};
+
+struct Float3 {
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
 };
 
 struct Float4 {
@@ -41,6 +49,12 @@ struct Uint2 {
     std::uint32_t y = 0u;
 };
 
+struct Uint3 {
+    std::uint32_t x = 0u;
+    std::uint32_t y = 0u;
+    std::uint32_t z = 0u;
+};
+
 struct Uint4 {
     std::uint32_t x = 0u;
     std::uint32_t y = 0u;
@@ -53,6 +67,12 @@ struct Int2 {
     std::int32_t y = 0;
 };
 
+struct Int3 {
+    std::int32_t x = 0;
+    std::int32_t y = 0;
+    std::int32_t z = 0;
+};
+
 struct Int4 {
     std::int32_t x = 0;
     std::int32_t y = 0;
@@ -61,10 +81,13 @@ struct Int4 {
 };
 
 static_assert(sizeof(Float2) == 8u && alignof(Float2) == 4u);
+static_assert(sizeof(Float3) == 12u && alignof(Float3) == 4u);
 static_assert(sizeof(Float4) == 16u && alignof(Float4) == 4u);
 static_assert(sizeof(Uint2) == 8u && alignof(Uint2) == 4u);
+static_assert(sizeof(Uint3) == 12u && alignof(Uint3) == 4u);
 static_assert(sizeof(Uint4) == 16u && alignof(Uint4) == 4u);
 static_assert(sizeof(Int2) == 8u && alignof(Int2) == 4u);
+static_assert(sizeof(Int3) == 12u && alignof(Int3) == 4u);
 static_assert(sizeof(Int4) == 16u && alignof(Int4) == 4u);
 
 // 1D contiguous BDA span matching Slang Span<T> (12 B scalar layout, no tail padding).

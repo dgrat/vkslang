@@ -5,9 +5,11 @@
 //   Runs `out[i] = 2.5 * a[i] + (-0.75) * b[i]` on a Vulkan 1.3 GPU from plain
 //   C++23, with zero Vulkan headers or manual descriptor setup.
 //
-// Two ways shown:
-//   - Way 1 (Easy): CPU vectors in -> GPU runs -> CPU vector out (`vkrt::eval`).
-//   - Way 2 (Fast): Keep data on GPU + group commands in one `Batch` for low overhead.
+// Two execution paths & two parameter styles shown:
+//   - Way 1 (Easy): CPU vectors in -> GPU runs -> CPU vector out (`vkrt::eval`),
+//                   passing uniform structs inline (`{...}, {...}`).
+//   - Way 2 (Fast): Persistent GPU buffers + `ScratchArena` + `Batch`,
+//                   populating `DemoAxpbyArgs` fields dynamically.
 // =============================================================================
 
 #include <vkrt/eval.hpp>      // Runtime API (no Vulkan headers needed)
@@ -21,7 +23,7 @@
 //   using DemoAxpbyIn_t  = vkrt::slang::DemoAxpbyIn;  // { FloatPtr a; FloatPtr b; Float2 alpha_beta; }
 //   using DemoAxpbyOut_t = vkrt::slang::DemoAxpbyOut; // { Span<float> dst; }
 //   struct DemoAxpbyArgs { DemoAxpbyIn input; DemoAxpbyOut output; };
-//   inline constexpr DemoAxpbyKernel kDemoAxpby = ...;
+//   inline constexpr vkrt::Kernel<DemoAxpbyArgs, DemoAxpbyIn_t, DemoAxpbyOut_t> kDemoAxpby = ...;
 
 #include <cmath>
 #include <cstdint>
@@ -76,6 +78,8 @@ int main() {
     // `stager.out_span()` downloads results, and the arena resets when done.
     std::vector<float> out_easy(kCount, 0.0f);
     const bool ok_easy = vkrt::eval(dev, arena, [&](vkrt::ArenaStager& stager) noexcept {
+        // Parameter style 1 (inline): pass each uniform struct directly as `{ ... }`,
+        // or named as `{.input = {...}, .output = {...}}` (see Way 2 for dynamic `Args`).
         kDemoAxpby.launch(dev, grid,
                           {.a = stager.in(a), .b = stager.in(b), .alpha_beta = {kAlpha, kBeta}},
                           {.dst = stager.out_span(out_easy)});
@@ -111,7 +115,8 @@ int main() {
         vkrt::Batch batch = dev.batch();
         dev.fill(gpu_tmp.slice, 0u);
 
-        // Populate named shader parameters step-by-step (or pass `{.input = ..., .output = ...}` inline).
+        // Parameter style 2 (dynamic `Args`): populate or update named shader parameters
+        // (`args.input`, `args.output`, or `DemoAxpbyIn_t` / `DemoAxpbyOut_t`) at runtime.
         DemoAxpbyArgs args{};
         args.input.a          = gpu_a.addr();
         args.input.b          = gpu_b.addr();

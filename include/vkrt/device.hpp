@@ -147,6 +147,32 @@ public:
         launch_indirect(spec, indirect_slice, DispatchOpts{}, blocks...);
     }
 
+    // Dispatches a compute kernel using its generated named-parameter Args aggregate.
+    template <typename ArgsT, PushStruct... Blocks>
+    void launch(const Kernel<ArgsT, Blocks...>& spec, Grid grid, DispatchOpts opts,
+                const std::type_identity_t<ArgsT>& args) noexcept {
+        std::apply([&](const Blocks&... blocks) noexcept { launch(spec, grid, opts, blocks...); }, args.tie());
+    }
+
+    template <typename ArgsT, PushStruct... Blocks>
+    void launch(const Kernel<ArgsT, Blocks...>& spec, Grid grid,
+                const std::type_identity_t<ArgsT>& args) noexcept {
+        launch(spec, grid, DispatchOpts{}, args);
+    }
+
+    // Dispatches a compute kernel indirectly using its generated named-parameter Args aggregate.
+    template <typename ArgsT, PushStruct... Blocks>
+    void launch_indirect(const Kernel<ArgsT, Blocks...>& spec, BufferSlice indirect_slice, DispatchOpts opts,
+                         const std::type_identity_t<ArgsT>& args) noexcept {
+        std::apply([&](const Blocks&... blocks) noexcept { launch_indirect(spec, indirect_slice, opts, blocks...); }, args.tie());
+    }
+
+    template <typename ArgsT, PushStruct... Blocks>
+    void launch_indirect(const Kernel<ArgsT, Blocks...>& spec, BufferSlice indirect_slice,
+                         const std::type_identity_t<ArgsT>& args) noexcept {
+        launch_indirect(spec, indirect_slice, DispatchOpts{}, args);
+    }
+
     // Opens a scoped compute batch that automatically flushes on destruction.
     [[nodiscard]] Batch batch() noexcept { return Batch{*this}; }
 
@@ -247,6 +273,29 @@ template <PushStruct... Blocks>
 inline void KernelSpec<Blocks...>::launch_indirect(ComputeDevice& dev, BufferSlice indirect_slice, DispatchOpts opts,
                                                    const Blocks&... blocks) const noexcept {
     dev.launch_indirect(*this, indirect_slice, opts, blocks...);
+}
+
+template <typename ArgsT, PushStruct... Blocks>
+inline void Kernel<ArgsT, Blocks...>::launch(ComputeDevice& dev, Grid grid, const Args& args) const noexcept {
+    dev.launch(*this, grid, args);
+}
+
+template <typename ArgsT, PushStruct... Blocks>
+inline void Kernel<ArgsT, Blocks...>::launch(ComputeDevice& dev, Grid grid, DispatchOpts opts,
+                                             const Args& args) const noexcept {
+    dev.launch(*this, grid, opts, args);
+}
+
+template <typename ArgsT, PushStruct... Blocks>
+inline void Kernel<ArgsT, Blocks...>::launch_indirect(ComputeDevice& dev, BufferSlice indirect_slice,
+                                                      const Args& args) const noexcept {
+    dev.launch_indirect(*this, indirect_slice, args);
+}
+
+template <typename ArgsT, PushStruct... Blocks>
+inline void Kernel<ArgsT, Blocks...>::launch_indirect(ComputeDevice& dev, BufferSlice indirect_slice, DispatchOpts opts,
+                                                      const Args& args) const noexcept {
+    dev.launch_indirect(*this, indirect_slice, opts, args);
 }
 
 } // namespace vkrt

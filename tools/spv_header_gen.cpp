@@ -216,6 +216,26 @@ struct EmittedStruct {
     return std::ranges::all_of(name, [&](char ch) noexcept { return is_cont(static_cast<unsigned char>(ch)); });
 }
 
+// Converts snake_case (or camelCase) to PascalCase matching CMake _slang_to_pascal.
+[[nodiscard]] std::string to_pascal(std::string_view ident) noexcept {
+    std::string res{};
+    res.reserve(ident.size());
+    bool cap_next = true;
+    for (unsigned char ch : ident) {
+        if (ch == '_') {
+            cap_next = true;
+            continue;
+        }
+        if (cap_next && ch >= 'a' && ch <= 'z') {
+            res.push_back(static_cast<char>(ch - ('a' - 'A')));
+        } else {
+            res.push_back(static_cast<char>(ch));
+        }
+        cap_next = false;
+    }
+    return res;
+}
+
 // Extracts <Pascal> stem from VN_IDENT (kSpv<Pascal> -> <Pascal>).
 [[nodiscard]] std::string pascal_from_vn(std::string_view vn_ident) noexcept {
     if (vn_ident.starts_with("kSpv") && vn_ident.size() > 4u) {
@@ -232,10 +252,107 @@ struct EmittedStruct {
     return std::string{vn_ident} + "Spec";
 }
 
+// Returns true if entry_name's Slang signature in src_path declares any `uniform` parameter.
+[[nodiscard]] bool source_declares_uniform_params(std::string_view src_path, std::string_view entry_name) noexcept {
+    if (src_path.empty() || entry_name.empty()) return false;
+    const std::string path_str{src_path};
+    UniqueFile file{std::fopen(path_str.c_str(), "rb")};
+    if (!file) return false;
+    if (std::fseek(file.get(), 0, SEEK_END) != 0) return false;
+    const long len = std::ftell(file.get());
+    if (len <= 0) return false;
+    if (std::fseek(file.get(), 0, SEEK_SET) != 0) return false;
+
+    std::string src(static_cast<std::size_t>(len), '\0');
+    if (std::fread(src.data(), 1u, src.size(), file.get()) != src.size()) return false;
+
+    // Blank out comments and string literals in-place while preserving token boundaries.
+    for (std::size_t i = 0u; i < src.size();) {
+        if (i + 1u < src.size() && src[i] == '/' && src[i + 1u] == '/') {
+            while (i < src.size() && src[i] != '\n') src[i++] = ' ';
+        } else if (i + 1u < src.size() && src[i] == '/' && src[i + 1u] == '*') {
+            src[i++] = ' ';
+            src[i++] = ' ';
+            while (i < src.size() && !(i + 1u < src.size() && src[i] == '*' && src[i + 1u] == '/')) {
+                src[i++] = ' ';
+            }
+            if (i + 1u < src.size()) {
+                src[i++] = ' ';
+                src[i++] = ' ';
+            }
+        } else if (src[i] == '"') {
+            src[i++] = ' ';
+            while (i < src.size() && src[i] != '"') {
+                if (src[i] == '\\' && i + 1u < src.size()) src[i++] = ' ';
+                src[i++] = ' ';
+            }
+            if (i < src.size()) src[i++] = ' ';
+        } else {
+            ++i;
+        }
+    }
+
+    const auto is_ident = [](char c) noexcept {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+    };
+    const auto skip_ws = [&](std::size_t p) noexcept {
+        while (p < src.size() && static_cast<unsigned char>(src[p]) <= ' ') ++p;
+        return p;
+    };
+
+    for (std::size_t pos = src.find(entry_name); pos != std::string::npos; pos = src.find(entry_name, pos + 1u)) {
+        if (pos > 0u && is_ident(src[pos - 1u])) continue;
+        const std::size_t after = pos + entry_name.size();
+        if (after < src.size() && is_ident(src[after])) continue;
+
+        // Verify preceded by `void`.
+        std::size_t back = pos;
+        while (back > 0u && static_cast<unsigned char>(src[back - 1u]) <= ' ') --back;
+        if (back < 4u || std::string_view{src}.substr(back - 4u, 4u) != "void") continue;
+        if (back > 4u && is_ident(src[back - 5u])) continue;
+
+        std::size_t cur = skip_ws(after);
+        if (cur < src.size() && src[cur] == '<') {
+            int depth = 1;
+            ++cur;
+            while (cur < src.size() && depth > 0) {
+                if (src[cur] == '<') ++depth;
+                else if (src[cur] == '>') --depth;
+                ++cur;
+            }
+            cur = skip_ws(cur);
+        }
+        if (cur >= src.size() || src[cur] != '(') continue;
+        const std::size_t p_open = cur + 1u;
+        int p_depth = 1;
+        ++cur;
+        while (cur < src.size() && p_depth > 0) {
+            if (src[cur] == '(') ++p_depth;
+            else if (src[cur] == ')') --p_depth;
+            ++cur;
+        }
+        if (p_depth != 0) continue;
+        const std::string_view params = std::string_view{src}.substr(p_open, cur - 1u - p_open);
+        cur = skip_ws(cur);
+        if (cur >= src.size() || src[cur] != '{') continue;
+
+        constexpr std::string_view kUniform = "uniform";
+        for (std::size_t up = params.find(kUniform); up != std::string_view::npos;
+             up = params.find(kUniform, up + 1u)) {
+            const bool left_ok = (up == 0u) || !is_ident(params[up - 1u]);
+            const bool right_ok = (up + kUniform.size() >= params.size()) || !is_ident(params[up + kUniform.size()]);
+            if (left_ok && right_ok) return true;
+        }
+        return false;
+    }
+    return false;
+}
+
 // Sanitizes a SPIR-V uniform parameter name into a non-colliding C++ member identifier.
 [[nodiscard]] std::string sanitize_param_ident(std::string_view raw, std::size_t idx,
                                                const std::vector<std::string>& used) noexcept {
-    constexpr std::array<std::string_view, 62> kReserved{
+    constexpr std::array<std::string_view, 63> kReserved{
+        "tie",
         "alignas", "alignof", "auto", "bool", "break", "case", "catch", "char", "class",
         "const", "consteval", "constexpr", "constinit", "continue", "default", "delete", "do",
         "double", "else", "enum", "explicit", "export", "extern", "false", "float", "for",
@@ -346,6 +463,12 @@ public:
                     return false;
                 }
             }
+        } else if (source_declares_uniform_params(src_path, entry_name)) {
+            std::fprintf(stderr,
+                         "spv_header_gen: Entry point %.*s (%.*s) declares uniform parameter(s) that were eliminated as unused\n",
+                         static_cast<int>(entry_name.size()), entry_name.data(),
+                         static_cast<int>(src_path.size()), src_path.data());
+            return false;
         }
 
         // Also reflect PhysicalStorageBuffer pointee structs (e.g. device descriptors, headers, metadata)
@@ -377,7 +500,7 @@ public:
         out += entry_name;
         out += ") via slangc + spv_header_gen (";
         out += std::to_string(words.size());
-        out += " words)\n#pragma once\n\n#include <vkrt/slang_abi.hpp>\n\n#include <concepts>\n#include <cstddef>\n#include <cstdint>\n";
+        out += " words)\n#pragma once\n\n#include <vkrt/slang_abi.hpp>\n\n#include <cstddef>\n#include <cstdint>\n";
 
         if (!_emitted_structs.empty()) {
             out += "\nnamespace vkrt::slang {\n";
@@ -413,56 +536,71 @@ public:
         out += "\n};\n\n";
 
         std::string pack_args{};
-        std::string fwd_members{};
+        std::string tie_members{};
         for (std::size_t idx = 0u; idx < param_types.size(); ++idx) {
             if (idx > 0u) {
                 pack_args += ", ";
-                fwd_members += ", ";
+                tie_members += ", ";
             }
             pack_args += param_types[idx].qual_cpp;
-            fwd_members += "a." + param_names[idx];
+            tie_members += param_names[idx];
         }
 
-        const std::string pascal = pascal_from_vn(vn_ident);
-        const std::string args_type = pascal + "Args";
-        const std::string kernel_type = pascal + "Kernel";
+        const std::string vn_pascal = pascal_from_vn(vn_ident);
         const std::string kernel_ident = kernel_ident_from_vn(vn_ident);
 
         if (!param_types.empty()) {
+            std::string entry_stem = to_pascal(entry_name);
+            if (!is_valid_cpp_ident(entry_stem)) entry_stem = vn_pascal;
+            for (const ResolvedType& pt : param_types) {
+                if (pt.is_user_struct && !pt.base_struct_name.empty() &&
+                    pt.unqual_cpp.size() > pt.base_struct_name.size() &&
+                    pt.unqual_cpp.starts_with(pt.base_struct_name)) {
+                    entry_stem += pt.unqual_cpp.substr(pt.base_struct_name.size());
+                }
+            }
+            const std::string args_type = entry_stem + "Args";
+            std::uint64_t args_hash = kFnvOffsetBasis64;
+            args_hash = fnv1a_bytes(args_hash, args_type);
+            for (std::size_t idx = 0u; idx < param_types.size(); ++idx) {
+                args_hash = fnv1a_bytes(args_hash, param_names[idx]);
+                args_hash = fnv1a_bytes(args_hash, param_types[idx].qual_cpp);
+            }
+            std::array<char, 24> args_hash_hex{};
+            std::snprintf(args_hash_hex.data(), args_hash_hex.size(), "0x%016llxULL",
+                          static_cast<unsigned long long>(args_hash));
+
+            const std::string args_guard = "VKRT_SLANG_ARGS_" + args_type;
+            out += "#ifndef " + args_guard + "\n";
+            out += "#define " + args_guard + " " + args_hash_hex.data() + "\n";
             out += "struct " + args_type + " {\n";
             for (std::size_t idx = 0u; idx < param_types.size(); ++idx) {
                 out += "    " + param_types[idx].qual_cpp + " " + param_names[idx] + "{};\n";
             }
+            out += "    [[nodiscard]] constexpr auto tie() const noexcept { return std::tie(" + tie_members + "); }\n";
             out += "};\n";
-            out += "using " + args_type + "_t = " + args_type + ";\n\n";
-        }
+            out += "using " + args_type + "_t = " + args_type + ";\n";
+            out += "#else\n";
+            out += "static_assert(" + args_guard + " == " + args_hash_hex.data() +
+                   ", \"ODR layout mismatch across shaders for " + args_type + "\");\n";
+            out += "#endif\n";
 
-        out += "struct " + kernel_type + " : vkrt::KernelSpec<" + pack_args + "> {\n";
-        out += "    using Base = vkrt::KernelSpec<" + pack_args + ">;\n";
-        for (std::size_t idx = 0u; idx < param_types.size(); ++idx) {
-            out += "    using " + param_names[idx] + "_t = " + param_types[idx].qual_cpp + ";\n";
-        }
-        out += "    constexpr " + kernel_type + "(const Base& base) noexcept : Base(base) {}\n";
-        if (!param_types.empty()) {
-            out += "    using Args = " + args_type + ";\n";
-            out += "    using Base::launch;\n";
-            out += "    using Base::launch_indirect;\n";
-            out += "    template <std::same_as<vkrt::ComputeDevice> Dev>\n";
-            out += "    void launch(Dev& dev, vkrt::Grid grid, const Args& a) const noexcept { Base::launch(dev, grid, " + fwd_members + "); }\n";
-            out += "    template <std::same_as<vkrt::ComputeDevice> Dev>\n";
-            out += "    void launch(Dev& dev, vkrt::Grid grid, vkrt::DispatchOpts opts, const Args& a) const noexcept { Base::launch(dev, grid, opts, " + fwd_members + "); }\n";
-            out += "    template <std::same_as<vkrt::ComputeDevice> Dev>\n";
-            out += "    void launch_indirect(Dev& dev, vkrt::BufferSlice indirect_slice, const Args& a) const noexcept { Base::launch_indirect(dev, indirect_slice, " + fwd_members + "); }\n";
-            out += "    template <std::same_as<vkrt::ComputeDevice> Dev>\n";
-            out += "    void launch_indirect(Dev& dev, vkrt::BufferSlice indirect_slice, vkrt::DispatchOpts opts, const Args& a) const noexcept { Base::launch_indirect(dev, indirect_slice, opts, " + fwd_members + "); }\n";
-        }
-        out += "};\n\n";
+            const std::string vn_args = vn_pascal + "Args";
+            if (vn_args != args_type && is_valid_cpp_ident(vn_args)) {
+                out += "#ifndef VKRT_SLANG_ARGS_" + vn_args + "\n";
+                out += "#define VKRT_SLANG_ARGS_" + vn_args + "\n";
+                out += "using " + vn_args + " = " + args_type + ";\n";
+                out += "using " + vn_args + "_t = " + args_type + ";\n";
+                out += "#endif\n";
+            }
+            out += '\n';
 
-        out += "inline constexpr ";
-        out += kernel_type;
-        out += ' ';
+            out += "inline constexpr vkrt::Kernel<" + args_type + ", " + pack_args + "> ";
+        } else {
+            out += "inline constexpr vkrt::KernelSpec<> ";
+        }
         out += kernel_ident;
-        out += "{{\n    ";
+        out += param_types.empty() ? "{\n    " : "{{\n    ";
         out += vn_ident;
         out += ", \"";
         out += shader_name;
@@ -472,7 +610,7 @@ public:
         out += std::to_string(_wg_size[1]);
         out += "u, ";
         out += std::to_string(_wg_size[2]);
-        out += "u}}};\n";
+        out += param_types.empty() ? "u}};\n" : "u}}};\n";
 
         out += "static_assert(decltype(";
         out += kernel_ident;
@@ -698,15 +836,13 @@ private:
                 if (pt.bit_width == 64u) return "U64Ptr";
                 return "DeviceAddr";
             case SpvKind::Vector: {
-                if (pt.elem_type >= _types.size()) return "DeviceAddr";
+                if (pt.elem_type >= _types.size() || pt.count < 2u || pt.count > 4u) return "DeviceAddr";
                 const SpvTypeNode& comp = _types[pt.elem_type];
                 if (comp.kind == SpvKind::Float && comp.bit_width == 32u) {
-                    if (pt.count == 2u) return "Float2Ptr";
-                    if (pt.count == 4u) return "Float4Ptr";
+                    return "Float" + std::to_string(pt.count) + "Ptr";
                 }
                 if (comp.kind == SpvKind::Int && comp.bit_width == 32u && comp.signedness == 0u) {
-                    if (pt.count == 2u) return "Uvec2Ptr";
-                    if (pt.count == 4u) return "Uvec4Ptr";
+                    return "Uvec" + std::to_string(pt.count) + "Ptr";
                 }
                 return "DeviceAddr";
             }
@@ -748,13 +884,13 @@ private:
                 break;
             }
             case SpvKind::Vector: {
-                if (node.elem_type >= _types.size()) return false;
+                if (node.elem_type >= _types.size() || node.count < 2u || node.count > 4u) return false;
                 const SpvTypeNode& comp = _types[node.elem_type];
-                if (comp.kind == SpvKind::Float && comp.bit_width == 32u && (node.count == 2u || node.count == 4u)) {
-                    const std::string name = (node.count == 2u) ? "Float2" : "Float4";
+                if (comp.kind == SpvKind::Float && comp.bit_width == 32u) {
+                    const std::string name = "Float" + std::to_string(node.count);
                     const std::uint32_t bytes = node.count * 4u;
                     out = {name, "vkrt::slang::" + name, {}, bytes, 4u, bytes, 4u, false};
-                } else if (comp.kind == SpvKind::Int && comp.bit_width == 32u && (node.count == 2u || node.count == 4u)) {
+                } else if (comp.kind == SpvKind::Int && comp.bit_width == 32u) {
                     const std::string prefix = (comp.signedness != 0u) ? "Int" : "Uint";
                     const std::string name = prefix + std::to_string(node.count);
                     const std::uint32_t bytes = node.count * 4u;
@@ -769,8 +905,9 @@ private:
                 if (node.count == 0u || !resolve_type(node.elem_type, elem, silent)) return false;
                 const std::string unq = "std::array<" + elem.unqual_cpp + ", " + std::to_string(node.count) + ">";
                 const std::string qual = "std::array<" + elem.qual_cpp + ", " + std::to_string(node.count) + ">";
-                const std::uint32_t bytes = elem.cpp_sizeof * node.count;
-                out = {unq, qual, {}, bytes, elem.scalar_align, bytes, elem.cpp_align, false};
+                const std::uint32_t cpp_bytes = elem.cpp_sizeof * node.count;
+                const std::uint32_t sc_bytes = elem.cpp_sizeof * (node.count - 1u) + elem.scalar_bytes;
+                out = {unq, qual, {}, sc_bytes, elem.scalar_align, cpp_bytes, elem.cpp_align, false};
                 break;
             }
             case SpvKind::Pointer:
@@ -854,8 +991,11 @@ private:
             if (!mem.has_offset || cpp_cursor != mem.offset) {
                 if (!silent) {
                     std::fprintf(stderr,
-                                 "spv_header_gen: C++ field offset mismatch in %s::%s (C++ %u vs SPIR-V %u)\n",
-                                 cpp_name.c_str(), mem.name.c_str(), cpp_cursor, mem.offset);
+                                 "spv_header_gen: C++ field offset mismatch in %s::%s (C++ %u vs SPIR-V %u)%s\n",
+                                 cpp_name.c_str(), mem.name.c_str(), cpp_cursor, mem.offset,
+                                 (mem.has_offset && cpp_cursor > mem.offset)
+                                     ? "; reorder 4B fields before 8B-aligned Span/structs (or add uint _pad)"
+                                     : "");
                 }
                 return false;
             }

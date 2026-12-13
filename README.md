@@ -7,7 +7,7 @@
 ## What is `vkslang` good for?
 
 - **Vendor-neutral GPU compute:** Run high-throughput compute kernels on any Vulkan 1.3 GPU (ML inference, linear algebra, simulations, image/signal processing, custom data pipelines) without being locked into CUDA.
-- **Type-safe shader launches:** Write your `In` and `Out` structs once in Slang. At build time, `spv_header_gen` reflects the compiled SPIR-V into C++23 structs with `static_assert` layout checks and a ready-to-call `KernelSpec`.
+- **Type-safe shader launches:** Write `0..N` `uniform` structs in Slang (up to 160 B). At build time, `spv_header_gen` reflects the compiled SPIR-V into C++23 structs (`<Struct>_t`), a named `<Kernel>Args` aggregate, `static_assert` layout checks, and a ready-to-call `Kernel`.
 - **Zero-overhead hot paths:** Uses 64-bit Buffer Device Address (BDA) pointers, `ScratchArena` (0 ns temporary GPU memory), and RAII `Batch` command recording.
 - **Datasets larger than VRAM:** Built-in `vkstream` library handles pipelined host-to-GPU DMA, automatic LRU/PingPong VRAM caching, N-D tensor tiling, and multi-GPU work-stealing.
 
@@ -34,11 +34,19 @@ void demo_axpby(uint3 group_id : SV_GroupID, uint local_id : SV_GroupIndex,
 
 vkrt::ComputeDevice dev = vkrt::ComputeDevice::create();
 vkrt::ScratchArena arena = dev.create_arena(1ULL << 20);
+const vkrt::Grid grid = kDemoAxpby.grid_linear_2d(count);
 
 vkrt::eval(dev, arena, [&](vkrt::ArenaStager& stager) noexcept {
-    kDemoAxpby.launch(dev, kDemoAxpby.grid_linear_2d(count),
+    // Style 1 (inline): pass uniform structs directly
+    kDemoAxpby.launch(dev, grid,
                       {.a = stager.in(a), .b = stager.in(b), .alpha_beta = {2.5f, -0.75f}},
                       {.dst = stager.out_span(out)});
+
+    // Style 2 (dynamic): populate named shader parameters via generated `<Kernel>Args`
+    DemoAxpbyArgs args{};
+    args.input  = {.a = stager.in(a), .b = stager.in(b), .alpha_beta = {2.5f, -0.75f}};
+    args.output = {.dst = stager.out_span(out)};
+    kDemoAxpby.launch(dev, grid, args);
 });
 ```
 

@@ -188,6 +188,20 @@ struct KernelSpec {
                          const Blocks&... blocks) const noexcept;
 };
 
+// KernelSpec paired with a generated named-parameter aggregate ArgsT (exposing .tie()).
+template <typename ArgsT, PushStruct... Blocks>
+struct Kernel : KernelSpec<Blocks...> {
+    using Args = ArgsT;
+    using KernelSpec<Blocks...>::launch;
+    using KernelSpec<Blocks...>::launch_indirect;
+
+    void launch(ComputeDevice& dev, Grid grid, const Args& args) const noexcept;
+    void launch(ComputeDevice& dev, Grid grid, DispatchOpts opts, const Args& args) const noexcept;
+    void launch_indirect(ComputeDevice& dev, BufferSlice indirect_slice, const Args& args) const noexcept;
+    void launch_indirect(ComputeDevice& dev, BufferSlice indirect_slice, DispatchOpts opts,
+                         const Args& args) const noexcept;
+};
+
 // Untyped low-level dispatch hook implemented inside device.cpp behind the Vulkan firewall.
 void dispatch_raw(ComputeDevice& dev, std::uint32_t slot, const ScalarPush& push,
                   Grid grid, BufferSlice indirect_slice, DispatchOpts opts) noexcept;
