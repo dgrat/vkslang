@@ -141,7 +141,7 @@ void finish_recording(DeviceImpl& dev, bool single_shot, DispatchOpts opts) noex
             dev.device,
             {.codeSize = slot.spirv.size_bytes(), .pCode = slot.spirv.data()},
         };
-        const std::uint32_t aligned_bytes = std::max<std::uint32_t>(4u, (slot.push_bytes + 3u) & ~3u);
+        const std::uint32_t aligned_bytes = (slot.push_bytes + 3u) & ~3u;
         const vk::PushConstantRange pc_range{
             .stageFlags = vk::ShaderStageFlagBits::eCompute,
             .offset = 0,
@@ -149,7 +149,8 @@ void finish_recording(DeviceImpl& dev, bool single_shot, DispatchOpts opts) noex
         };
         slot.layout = vk::raii::PipelineLayout{
             dev.device,
-            {.pushConstantRangeCount = 1, .pPushConstantRanges = &pc_range},
+            {.pushConstantRangeCount = aligned_bytes > 0u ? 1u : 0u,
+             .pPushConstantRanges = aligned_bytes > 0u ? &pc_range : nullptr},
         };
         const vk::PipelineShaderStageRequiredSubgroupSizeCreateInfo req_sg{.requiredSubgroupSize = dev.subgroup_size};
         const vk::ComputePipelineCreateInfo pipe_info{

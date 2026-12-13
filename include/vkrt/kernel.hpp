@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstring>
 #include <span>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 
@@ -96,15 +97,17 @@ template <PushArg T>
 template <PushArg... Args>
 [[nodiscard]] consteval std::array<std::uint32_t, sizeof...(Args)> push_offsets() noexcept {
     std::array<std::uint32_t, sizeof...(Args)> offsets{};
-    std::uint32_t cursor = 0u;
-    std::size_t idx = 0;
-    auto place = [&]<typename T>() noexcept {
-        constexpr std::uint32_t align = scalar_align<T>();
-        cursor = (cursor + align - 1u) & ~(align - 1u);
-        offsets[idx++] = cursor;
-        cursor += scalar_bytes<T>();
-    };
-    (place.template operator()<Args>(), ...);
+    if constexpr (sizeof...(Args) > 0u) {
+        std::uint32_t cursor = 0u;
+        std::size_t idx = 0;
+        auto place = [&]<typename T>() noexcept {
+            constexpr std::uint32_t align = scalar_align<T>();
+            cursor = (cursor + align - 1u) & ~(align - 1u);
+            offsets[idx++] = cursor;
+            cursor += scalar_bytes<T>();
+        };
+        (place.template operator()<Args>(), ...);
+    }
     return offsets;
 }
 
@@ -112,12 +115,14 @@ template <PushArg... Args>
 template <PushArg... Args>
 [[nodiscard]] consteval std::uint32_t push_layout_bytes() noexcept {
     std::uint32_t cursor = 0u;
-    auto advance = [&]<typename T>() noexcept {
-        constexpr std::uint32_t align = scalar_align<T>();
-        cursor = (cursor + align - 1u) & ~(align - 1u);
-        cursor += scalar_bytes<T>();
-    };
-    (advance.template operator()<Args>(), ...);
+    if constexpr (sizeof...(Args) > 0u) {
+        auto advance = [&]<typename T>() noexcept {
+            constexpr std::uint32_t align = scalar_align<T>();
+            cursor = (cursor + align - 1u) & ~(align - 1u);
+            cursor += scalar_bytes<T>();
+        };
+        (advance.template operator()<Args>(), ...);
+    }
     return cursor;
 }
 
@@ -131,60 +136,56 @@ struct ScalarPush {
     [[nodiscard]] static ScalarPush pack(const Args&... args) noexcept {
         constexpr std::uint32_t kTotal = push_layout_bytes<Args...>();
         static_assert(kTotal <= kMaxPushBytes, "Push constants exceed kMaxPushBytes (160 B)");
-        constexpr auto kOffsets = push_offsets<Args...>();
         ScalarPush out{};
         out.size = kTotal;
-        auto write_all = [&]<std::size_t... Is>(std::index_sequence<Is...>) noexcept {
-            ((std::memcpy(out.data.data() + kOffsets[Is], &args, scalar_bytes<Args>())), ...);
-        };
-        write_all(std::index_sequence_for<Args...>{});
+        if constexpr (sizeof...(Args) > 0u) {
+            constexpr auto kOffsets = push_offsets<Args...>();
+            auto write_all = [&]<std::size_t... Is>(std::index_sequence<Is...>) noexcept {
+                ((std::memcpy(out.data.data() + kOffsets[Is], &args, scalar_bytes<Args>())), ...);
+            };
+            write_all(std::index_sequence_for<Args...>{});
+        }
         return out;
     }
 };
 
-// Shared compile-time metadata and grid helpers for all structured KernelSpec specializations.
-template <typename Derived, PushStruct... Blocks>
-struct KernelSpecBase {
+// Compile-time kernel descriptor supporting 0..N structured push-constant blocks (<= 160 B total).
+template <PushStruct... Blocks>
+struct KernelSpec {
+    static constexpr std::size_t kArity = sizeof...(Blocks);
     static constexpr std::uint32_t kPushBytes = push_layout_bytes<Blocks...>();
     static constexpr std::array<std::uint32_t, sizeof...(Blocks)> kOffsets = push_offsets<Blocks...>();
     static_assert(kPushBytes <= kMaxPushBytes, "KernelSpec push constants exceed kMaxPushBytes (160 B)");
+
+    using ArgsTuple = std::tuple<Blocks...>;
+    template <std::size_t I>
+        requires (I < sizeof...(Blocks))
+    using Arg = std::tuple_element_t<I, ArgsTuple>;
 
     std::span<const std::uint32_t> spirv{};
     const char* name = "kernel";
     bool pin_subgroup = true;
     Grid workgroup{1u, 1u, 1u};
 
-    // Returns a copy of this spec with subgroup-size pinning disabled (for subgroup-free SIMT kernels).
-    [[nodiscard]] constexpr Derived unpinned() const noexcept { return {{spirv, name, false, workgroup}}; }
+    // Returns a copy of this spec with subgroup-size pinning disabled (preserves derived kernel type).
+    template <typename Self>
+    [[nodiscard]] constexpr Self unpinned(this Self self) noexcept {
+        self.pin_subgroup = false;
+        return self;
+    }
 
     // Computes a 1D workgroup grid covering count threads using this kernel's [numthreads(X, 1, 1)].
     [[nodiscard]] constexpr Grid grid_1d(std::uint32_t count) const noexcept { return Grid::linear(count, workgroup.x); }
 
     // Computes a 2D-wrapped linear grid covering count threads using this kernel's [numthreads(X, 1, 1)].
     [[nodiscard]] constexpr Grid grid_linear_2d(std::uint32_t count) const noexcept { return Grid::linear_2d(count, workgroup.x); }
-};
 
-// Compile-time kernel descriptor restricted exclusively to structured (In, Out) or in-place (Out) blocks.
-template <PushStruct... Blocks>
-struct KernelSpec;
-
-// Specialization for standard (In, Out) compute kernels with named IntelliSense parameters.
-template <PushStruct In, PushStruct Out>
-struct KernelSpec<In, Out> : KernelSpecBase<KernelSpec<In, Out>, In, Out> {
-    // Dispatches this (input, output) compute kernel directly on grid.
-    void launch(ComputeDevice& dev, Grid grid, const In& input, const Out& output) const noexcept;
-    void launch(ComputeDevice& dev, Grid grid, DispatchOpts opts, const In& input, const Out& output) const noexcept;
-    void launch_indirect(ComputeDevice& dev, BufferSlice indirect_slice, const In& input, const Out& output) const noexcept;
+    // Dispatches this compute kernel directly on grid (or indirectly from indirect_slice).
+    void launch(ComputeDevice& dev, Grid grid, const Blocks&... blocks) const noexcept;
+    void launch(ComputeDevice& dev, Grid grid, DispatchOpts opts, const Blocks&... blocks) const noexcept;
+    void launch_indirect(ComputeDevice& dev, BufferSlice indirect_slice, const Blocks&... blocks) const noexcept;
     void launch_indirect(ComputeDevice& dev, BufferSlice indirect_slice, DispatchOpts opts,
-                         const In& input, const Out& output) const noexcept;
-};
-
-// Specialization for pure single-buffer in-place compute kernels taking only an output struct.
-template <PushStruct Out>
-struct KernelSpec<Out> : KernelSpecBase<KernelSpec<Out>, Out> {
-    // Dispatches this single-block in-place compute kernel directly on grid.
-    void launch(ComputeDevice& dev, Grid grid, const Out& output) const noexcept;
-    void launch(ComputeDevice& dev, Grid grid, DispatchOpts opts, const Out& output) const noexcept;
+                         const Blocks&... blocks) const noexcept;
 };
 
 // Untyped low-level dispatch hook implemented inside device.cpp behind the Vulkan firewall.

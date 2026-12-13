@@ -38,6 +38,7 @@ inline constexpr std::uint32_t kStorageFunction          = 7u;
 inline constexpr std::uint32_t kStoragePushConstant      = 9u;
 inline constexpr std::uint32_t kStoragePhysStorageBuffer = 5349u;
 inline constexpr std::uint32_t kDecorationOffset         = 35u;
+inline constexpr std::uint32_t kMaxPushBytes             = 160u;
 inline constexpr std::uint32_t kMaxFunctionArrayElems    = 64u;
 inline constexpr std::size_t   kWordsPerOutputLine       = 8u;
 
@@ -215,12 +216,44 @@ struct EmittedStruct {
     return std::ranges::all_of(name, [&](char ch) noexcept { return is_cont(static_cast<unsigned char>(ch)); });
 }
 
+// Extracts <Pascal> stem from VN_IDENT (kSpv<Pascal> -> <Pascal>).
+[[nodiscard]] std::string pascal_from_vn(std::string_view vn_ident) noexcept {
+    if (vn_ident.starts_with("kSpv") && vn_ident.size() > 4u) {
+        return std::string{vn_ident.substr(4u)};
+    }
+    return std::string{vn_ident};
+}
+
 // Derives k<Pascal> from VN_IDENT (kSpv<Pascal> -> k<Pascal>).
 [[nodiscard]] std::string kernel_ident_from_vn(std::string_view vn_ident) noexcept {
     if (vn_ident.starts_with("kSpv") && vn_ident.size() > 4u) {
         return "k" + std::string{vn_ident.substr(4u)};
     }
     return std::string{vn_ident} + "Spec";
+}
+
+// Sanitizes a SPIR-V uniform parameter name into a non-colliding C++ member identifier.
+[[nodiscard]] std::string sanitize_param_ident(std::string_view raw, std::size_t idx,
+                                               const std::vector<std::string>& used) noexcept {
+    constexpr std::array<std::string_view, 62> kReserved{
+        "alignas", "alignof", "auto", "bool", "break", "case", "catch", "char", "class",
+        "const", "consteval", "constexpr", "constinit", "continue", "default", "delete", "do",
+        "double", "else", "enum", "explicit", "export", "extern", "false", "float", "for",
+        "friend", "goto", "if", "inline", "int", "long", "mutable", "namespace", "new",
+        "noexcept", "nullptr", "operator", "private", "protected", "public", "register",
+        "reinterpret_cast", "requires", "return", "short", "signed", "sizeof", "static",
+        "static_assert", "static_cast", "struct", "switch", "template", "this", "throw",
+        "true", "try", "typedef", "typeid", "typename", "union",
+    };
+    const auto is_free = [&](std::string_view cand) noexcept {
+        return is_valid_cpp_ident(cand) &&
+               std::ranges::find(kReserved, cand) == kReserved.end() &&
+               std::ranges::find(used, cand) == used.end();
+    };
+    if (is_free(raw)) return std::string{raw};
+    std::string fallback = "arg" + std::to_string(idx);
+    while (!is_free(fallback)) fallback.push_back('_');
+    return fallback;
 }
 
 class SpvReflector {
@@ -278,26 +311,21 @@ public:
                                    std::string_view shader_name, std::string_view vn_ident) noexcept {
         std::vector<ResolvedType> param_types{};
         std::vector<std::uint32_t> param_offsets{};
+        std::vector<std::string> param_names{};
         std::uint32_t total_push_bytes = 0u;
 
         if (_push_struct_id != 0u) {
             const SpvTypeNode& push_st = _types[_push_struct_id];
-            if (push_st.members.empty() || push_st.members.size() > 2u) {
-                std::fprintf(stderr,
-                             "spv_header_gen: Entry point %.*s (%.*s) has %zu uniform params; expected strict (In, Out) or (Out) structs\n",
-                             static_cast<int>(entry_name.size()), entry_name.data(),
-                             static_cast<int>(src_path.size()), src_path.data(),
-                             push_st.members.size());
-                return false;
-            }
             param_types.reserve(push_st.members.size());
             param_offsets.reserve(push_st.members.size());
-            for (const SpvMemberMeta& mem : push_st.members) {
+            param_names.reserve(push_st.members.size());
+            for (std::size_t idx = 0u; idx < push_st.members.size(); ++idx) {
+                const SpvMemberMeta& mem = push_st.members[idx];
                 ResolvedType resolved{};
                 if (!resolve_type(mem.type_id, resolved)) return false;
                 if (!resolved.is_user_struct) {
                     std::fprintf(stderr,
-                                 "spv_header_gen: Entry point %.*s (%.*s) param '%s' must be an explicit In/Out struct\n",
+                                 "spv_header_gen: Entry point %.*s (%.*s) param '%s' must be an explicit uniform struct\n",
                                  static_cast<int>(entry_name.size()), entry_name.data(),
                                  static_cast<int>(src_path.size()), src_path.data(),
                                  mem.name.c_str());
@@ -305,8 +333,19 @@ public:
                 }
                 param_types.push_back(resolved);
                 param_offsets.push_back(mem.offset);
+                param_names.push_back(sanitize_param_ident(mem.name, idx, param_names));
             }
-            total_push_bytes = param_offsets.back() + param_types.back().scalar_bytes;
+            if (!param_types.empty()) {
+                total_push_bytes = param_offsets.back() + param_types.back().scalar_bytes;
+                if (total_push_bytes > kMaxPushBytes) {
+                    std::fprintf(stderr,
+                                 "spv_header_gen: Entry point %.*s (%.*s) push constants (%u B) exceed kMaxPushBytes (%u B)\n",
+                                 static_cast<int>(entry_name.size()), entry_name.data(),
+                                 static_cast<int>(src_path.size()), src_path.data(),
+                                 total_push_bytes, kMaxPushBytes);
+                    return false;
+                }
+            }
         }
 
         // Also reflect PhysicalStorageBuffer pointee structs (e.g. device descriptors, headers, metadata)
@@ -338,7 +377,7 @@ public:
         out += entry_name;
         out += ") via slangc + spv_header_gen (";
         out += std::to_string(words.size());
-        out += " words)\n#pragma once\n\n#include <vkrt/slang_abi.hpp>\n\n#include <cstddef>\n#include <cstdint>\n";
+        out += " words)\n#pragma once\n\n#include <vkrt/slang_abi.hpp>\n\n#include <concepts>\n#include <cstddef>\n#include <cstdint>\n";
 
         if (!_emitted_structs.empty()) {
             out += "\nnamespace vkrt::slang {\n";
@@ -346,7 +385,15 @@ public:
                 out += '\n';
                 out += st.code;
             }
-            out += "\n} // namespace vkrt::slang\n";
+            out += "\n} // namespace vkrt::slang\n\n";
+            for (const EmittedStruct& st : _emitted_structs) {
+                if (!st.cpp_name.ends_with("_t")) {
+                    out += "#ifndef VKRT_SLANG_ALIAS_" + st.cpp_name + "\n";
+                    out += "#define VKRT_SLANG_ALIAS_" + st.cpp_name + "\n";
+                    out += "using " + st.cpp_name + "_t = vkrt::slang::" + st.cpp_name + ";\n";
+                    out += "#endif\n";
+                }
+            }
         }
 
         out += "\ninline constexpr std::uint32_t ";
@@ -365,13 +412,55 @@ public:
         }
         out += "\n};\n\n";
 
-        const std::string kernel_ident = kernel_ident_from_vn(vn_ident);
-        out += "inline constexpr vkrt::KernelSpec<";
+        std::string pack_args{};
+        std::string fwd_members{};
         for (std::size_t idx = 0u; idx < param_types.size(); ++idx) {
-            if (idx > 0u) out += ", ";
-            out += param_types[idx].qual_cpp;
+            if (idx > 0u) {
+                pack_args += ", ";
+                fwd_members += ", ";
+            }
+            pack_args += param_types[idx].qual_cpp;
+            fwd_members += "a." + param_names[idx];
         }
-        out += "> ";
+
+        const std::string pascal = pascal_from_vn(vn_ident);
+        const std::string args_type = pascal + "Args";
+        const std::string kernel_type = pascal + "Kernel";
+        const std::string kernel_ident = kernel_ident_from_vn(vn_ident);
+
+        if (!param_types.empty()) {
+            out += "struct " + args_type + " {\n";
+            for (std::size_t idx = 0u; idx < param_types.size(); ++idx) {
+                out += "    " + param_types[idx].qual_cpp + " " + param_names[idx] + "{};\n";
+            }
+            out += "};\n";
+            out += "using " + args_type + "_t = " + args_type + ";\n\n";
+        }
+
+        out += "struct " + kernel_type + " : vkrt::KernelSpec<" + pack_args + "> {\n";
+        out += "    using Base = vkrt::KernelSpec<" + pack_args + ">;\n";
+        for (std::size_t idx = 0u; idx < param_types.size(); ++idx) {
+            out += "    using " + param_names[idx] + "_t = " + param_types[idx].qual_cpp + ";\n";
+        }
+        out += "    constexpr " + kernel_type + "(const Base& base) noexcept : Base(base) {}\n";
+        if (!param_types.empty()) {
+            out += "    using Args = " + args_type + ";\n";
+            out += "    using Base::launch;\n";
+            out += "    using Base::launch_indirect;\n";
+            out += "    template <std::same_as<vkrt::ComputeDevice> Dev>\n";
+            out += "    void launch(Dev& dev, vkrt::Grid grid, const Args& a) const noexcept { Base::launch(dev, grid, " + fwd_members + "); }\n";
+            out += "    template <std::same_as<vkrt::ComputeDevice> Dev>\n";
+            out += "    void launch(Dev& dev, vkrt::Grid grid, vkrt::DispatchOpts opts, const Args& a) const noexcept { Base::launch(dev, grid, opts, " + fwd_members + "); }\n";
+            out += "    template <std::same_as<vkrt::ComputeDevice> Dev>\n";
+            out += "    void launch_indirect(Dev& dev, vkrt::BufferSlice indirect_slice, const Args& a) const noexcept { Base::launch_indirect(dev, indirect_slice, " + fwd_members + "); }\n";
+            out += "    template <std::same_as<vkrt::ComputeDevice> Dev>\n";
+            out += "    void launch_indirect(Dev& dev, vkrt::BufferSlice indirect_slice, vkrt::DispatchOpts opts, const Args& a) const noexcept { Base::launch_indirect(dev, indirect_slice, opts, " + fwd_members + "); }\n";
+        }
+        out += "};\n\n";
+
+        out += "inline constexpr ";
+        out += kernel_type;
+        out += ' ';
         out += kernel_ident;
         out += "{{\n    ";
         out += vn_ident;
@@ -813,6 +902,9 @@ private:
         code += "static_assert(" + guard + " == " + hash_hex.data() +
                 ", \"ODR layout mismatch across shaders for Slang struct " + cpp_name + "\");\n";
         code += "#endif\n";
+        if (!cpp_name.ends_with("_t")) {
+            code += "using " + cpp_name + "_t = " + cpp_name + ";\n";
+        }
 
         const auto existing_it = std::ranges::find_if(
             _emitted_structs, [&](const EmittedStruct& existing) { return existing.cpp_name == cpp_name; });

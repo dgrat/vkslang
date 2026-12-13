@@ -112,55 +112,39 @@ public:
         return slot != UINT32_MAX && probe_pipeline(slot);
     }
 
-    // Dispatches a structured (In, Out) compute kernel directly on grid in O(1).
-    template <PushStruct In, PushStruct Out>
-    void launch(const KernelSpec<In, Out>& spec, Grid grid, DispatchOpts opts,
-                const std::type_identity_t<In>& input, const std::type_identity_t<Out>& output) noexcept {
-        const std::uint32_t slot = resolve_kernel(spec.spirv, KernelSpec<In, Out>::kPushBytes,
+    // Dispatches a structured (0..N block) compute kernel directly on grid in O(1).
+    template <PushStruct... Blocks>
+    void launch(const KernelSpec<Blocks...>& spec, Grid grid, DispatchOpts opts,
+                const std::type_identity_t<Blocks>&... blocks) noexcept {
+        const std::uint32_t slot = resolve_kernel(spec.spirv, KernelSpec<Blocks...>::kPushBytes,
                                                   spec.name, spec.pin_subgroup);
         if (slot == UINT32_MAX) return;
-        dispatch_raw(*this, slot, ScalarPush::pack<In, Out>(input, output), grid, BufferSlice{}, opts);
+        dispatch_raw(*this, slot, ScalarPush::pack<Blocks...>(blocks...), grid, BufferSlice{}, opts);
     }
 
-    // Dispatches a structured (In, Out) compute kernel directly on grid with default barrier options.
-    template <PushStruct In, PushStruct Out>
-    void launch(const KernelSpec<In, Out>& spec, Grid grid,
-                const std::type_identity_t<In>& input, const std::type_identity_t<Out>& output) noexcept {
-        launch(spec, grid, DispatchOpts{}, input, output);
+    // Dispatches a structured (0..N block) compute kernel directly on grid with default barrier options.
+    template <PushStruct... Blocks>
+    void launch(const KernelSpec<Blocks...>& spec, Grid grid,
+                const std::type_identity_t<Blocks>&... blocks) noexcept {
+        launch(spec, grid, DispatchOpts{}, blocks...);
     }
 
-    // Dispatches a pure single-buffer in-place (Out) compute kernel directly on grid in O(1).
-    template <PushStruct Out>
-    void launch(const KernelSpec<Out>& spec, Grid grid, DispatchOpts opts,
-                const std::type_identity_t<Out>& output) noexcept {
-        const std::uint32_t slot = resolve_kernel(spec.spirv, KernelSpec<Out>::kPushBytes,
-                                                  spec.name, spec.pin_subgroup);
-        if (slot == UINT32_MAX) return;
-        dispatch_raw(*this, slot, ScalarPush::pack<Out>(output), grid, BufferSlice{}, opts);
-    }
-
-    // Dispatches a pure single-buffer in-place (Out) compute kernel with default barrier options.
-    template <PushStruct Out>
-    void launch(const KernelSpec<Out>& spec, Grid grid, const std::type_identity_t<Out>& output) noexcept {
-        launch(spec, grid, DispatchOpts{}, output);
-    }
-
-    // Dispatches a structured (In, Out) compute kernel indirectly using indirect_slice in O(1).
-    template <PushStruct In, PushStruct Out>
-    void launch_indirect(const KernelSpec<In, Out>& spec, BufferSlice indirect_slice, DispatchOpts opts,
-                         const std::type_identity_t<In>& input, const std::type_identity_t<Out>& output) noexcept {
+    // Dispatches a structured (0..N block) compute kernel indirectly using indirect_slice in O(1).
+    template <PushStruct... Blocks>
+    void launch_indirect(const KernelSpec<Blocks...>& spec, BufferSlice indirect_slice, DispatchOpts opts,
+                         const std::type_identity_t<Blocks>&... blocks) noexcept {
         if (indirect_slice.empty()) return;
-        const std::uint32_t slot = resolve_kernel(spec.spirv, KernelSpec<In, Out>::kPushBytes,
+        const std::uint32_t slot = resolve_kernel(spec.spirv, KernelSpec<Blocks...>::kPushBytes,
                                                   spec.name, spec.pin_subgroup);
         if (slot == UINT32_MAX) return;
-        dispatch_raw(*this, slot, ScalarPush::pack<In, Out>(input, output), Grid{1u, 1u, 1u}, indirect_slice, opts);
+        dispatch_raw(*this, slot, ScalarPush::pack<Blocks...>(blocks...), Grid{1u, 1u, 1u}, indirect_slice, opts);
     }
 
-    // Dispatches a structured (In, Out) compute kernel indirectly with default barrier options.
-    template <PushStruct In, PushStruct Out>
-    void launch_indirect(const KernelSpec<In, Out>& spec, BufferSlice indirect_slice,
-                         const std::type_identity_t<In>& input, const std::type_identity_t<Out>& output) noexcept {
-        launch_indirect(spec, indirect_slice, DispatchOpts{}, input, output);
+    // Dispatches a structured (0..N block) compute kernel indirectly with default barrier options.
+    template <PushStruct... Blocks>
+    void launch_indirect(const KernelSpec<Blocks...>& spec, BufferSlice indirect_slice,
+                         const std::type_identity_t<Blocks>&... blocks) noexcept {
+        launch_indirect(spec, indirect_slice, DispatchOpts{}, blocks...);
     }
 
     // Opens a scoped compute batch that automatically flushes on destruction.
@@ -242,38 +226,27 @@ inline void Batch::flush() noexcept {
     _dev.flush_batch();
 }
 
-template <PushStruct In, PushStruct Out>
-inline void KernelSpec<In, Out>::launch(ComputeDevice& dev, Grid grid,
-                                        const In& input, const Out& output) const noexcept {
-    dev.launch(*this, grid, input, output);
+template <PushStruct... Blocks>
+inline void KernelSpec<Blocks...>::launch(ComputeDevice& dev, Grid grid, const Blocks&... blocks) const noexcept {
+    dev.launch(*this, grid, blocks...);
 }
 
-template <PushStruct In, PushStruct Out>
-inline void KernelSpec<In, Out>::launch(ComputeDevice& dev, Grid grid, DispatchOpts opts,
-                                        const In& input, const Out& output) const noexcept {
-    dev.launch(*this, grid, opts, input, output);
+template <PushStruct... Blocks>
+inline void KernelSpec<Blocks...>::launch(ComputeDevice& dev, Grid grid, DispatchOpts opts,
+                                          const Blocks&... blocks) const noexcept {
+    dev.launch(*this, grid, opts, blocks...);
 }
 
-template <PushStruct In, PushStruct Out>
-inline void KernelSpec<In, Out>::launch_indirect(ComputeDevice& dev, BufferSlice indirect_slice,
-                                                 const In& input, const Out& output) const noexcept {
-    dev.launch_indirect(*this, indirect_slice, input, output);
+template <PushStruct... Blocks>
+inline void KernelSpec<Blocks...>::launch_indirect(ComputeDevice& dev, BufferSlice indirect_slice,
+                                                   const Blocks&... blocks) const noexcept {
+    dev.launch_indirect(*this, indirect_slice, blocks...);
 }
 
-template <PushStruct In, PushStruct Out>
-inline void KernelSpec<In, Out>::launch_indirect(ComputeDevice& dev, BufferSlice indirect_slice, DispatchOpts opts,
-                                                 const In& input, const Out& output) const noexcept {
-    dev.launch_indirect(*this, indirect_slice, opts, input, output);
-}
-
-template <PushStruct Out>
-inline void KernelSpec<Out>::launch(ComputeDevice& dev, Grid grid, const Out& output) const noexcept {
-    dev.launch(*this, grid, output);
-}
-
-template <PushStruct Out>
-inline void KernelSpec<Out>::launch(ComputeDevice& dev, Grid grid, DispatchOpts opts, const Out& output) const noexcept {
-    dev.launch(*this, grid, opts, output);
+template <PushStruct... Blocks>
+inline void KernelSpec<Blocks...>::launch_indirect(ComputeDevice& dev, BufferSlice indirect_slice, DispatchOpts opts,
+                                                   const Blocks&... blocks) const noexcept {
+    dev.launch_indirect(*this, indirect_slice, opts, blocks...);
 }
 
 } // namespace vkrt

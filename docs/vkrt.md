@@ -7,18 +7,18 @@ Eigenständige, modell-agnostische Vulkan-1.3-Compute-Runtime hinter einer strik
 - **`ComputeDevice`** ([device.hpp](device.hpp)): Device-/Queue-Verwaltung, `alloc_device<T>`, `alloc_host<T>`, `create_arena`, `launch(KernelSpec, ...)`, `launch_indirect`, `batch()`, `copy`, `fill`, `transfer_async`.
 - **`Buffer<T>` & `BufferSlice`** ([buffer.hpp](buffer.hpp)): Move-only RAII-Buffer mit 64-Bit-BDA (`DevicePtr<T>` / `DevicePtr<const T>`), `upload`/`download` und opaker `const BufferImpl* impl()` (0 ns Overhead für `copy`/`fill`/`indirect`, kein `friend`, keine BDA-Registry).
 - **`ScratchArena` & `ArenaScope`** ([arena.hpp](arena.hpp)): Linearer Bump-Suballocator (256-B-Alignment) über einen VRAM-Slab: 0 ns temporäre Allokation, automatisches Zurücksetzen am Scope-Ende.
-- **`KernelSpec<In, Out>`** ([kernel.hpp](kernel.hpp)) & **`slang_abi.hpp`** ([slang_abi.hpp](slang_abi.hpp)): Automatisch aus SPIR-V generierte `(In, Out)`-Structs + `consteval` Scalar-Block-Layout (`<= 160 B`), Workgroup-Größe aus `[numthreads]` und typisiertes `kernel.launch(dev, grid, {.in...}, {.out...})`.
+- **`KernelSpec<Blocks...>`** ([kernel.hpp](kernel.hpp)) & **`slang_abi.hpp`** ([slang_abi.hpp](slang_abi.hpp)): Automatisch aus SPIR-V generierte `0..N` `uniform`-Structs + `consteval` Scalar-Block-Layout (`<= 160 B`), `<Struct>_t`-Type-Aliases, `<Name>Args`-Aggregat mit Shader-Parameternamen, Workgroup-Größe aus `[numthreads]` und typisiertes `kernel.launch(dev, grid, ...)`.
 - **`eval` & `Batch`** ([eval.hpp](eval.hpp)): Symmetrischer RAII-`Batch` für den Hotpath + `ArenaStager` (`stager.in(...)` / `stager.out_span(...)`) für "Input rein → Result raus".
 
 ---
 
 ## Beispiel 1: Automatisch generierter Kernel-Header (`spv_header_gen`)
 
-`spv_header_gen` reflektiert beim Shader-Build direkt das kompilierte `.spv`-Binary und erzeugt sowohl die Slang-Structs (`DemoAxpbyIn`, `DemoAxpbyOut`) samt `offsetof`-`static_assert`s als auch das fertige Kernel-Objekt `kDemoAxpby`. Manuelle `KernelSpec<...>`-Deklarationen entfallen komplett.
+`spv_header_gen` reflektiert beim Shader-Build direkt das kompilierte `.spv`-Binary (`0..N` `uniform`-Structs bis `160 B`) und erzeugt die Slang-Structs samt `<Struct>_t`-Aliases (`DemoAxpbyIn_t`, `DemoAxpbyOut_t`), das benannte Parameter-Aggregat `DemoAxpbyArgs` (`input`, `output`, …), `offsetof`-`static_assert`s sowie das Kernel-Objekt `kDemoAxpby`.
 
 ```cpp
 #include <vkrt/eval.hpp>
-#include "demo_axpby_spv.hpp" // generiert: vkrt::slang::DemoAxpbyIn, DemoAxpbyOut, kDemoAxpby
+#include "demo_axpby_spv.hpp" // generiert: DemoAxpbyIn_t, DemoAxpbyOut_t, DemoAxpbyArgs, kDemoAxpby
 ```
 
 ---
@@ -62,9 +62,10 @@ vkrt::Buffer<float> buf_out = dev.alloc_device<float>(count);
 
     vkrt::Batch batch = dev.batch(); // begin_batch() ... flush_batch() im Destruktor
     dev.fill(tmp.slice, 0u);
-    kDemoAxpby.launch(dev, grid,
-                      {.a = buf_a.addr(), .b = buf_b.addr(), .alpha_beta = {2.5f, -0.75f}},
-                      {.dst = {tmp.slice.addr, count}});
+    DemoAxpbyArgs args{};
+    args.input  = {.a = buf_a.addr(), .b = buf_b.addr(), .alpha_beta = {2.5f, -0.75f}};
+    args.output = {.dst = {tmp.slice.addr, count}};
+    kDemoAxpby.launch(dev, grid, args);
     dev.copy(tmp.slice, buf_out.slice());
 } // <- GPU-Flush + Arena-Rewind automatisch
 

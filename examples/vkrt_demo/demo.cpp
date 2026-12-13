@@ -18,11 +18,10 @@
 //   (pattern: <build_dir>/generated_shaders/<slang_lib>/<kernel>_spv.hpp)
 //
 // Generated C++ types from `demo.slang`:
-//   namespace vkrt::slang {
-//       struct DemoAxpbyIn  { FloatPtr a; FloatPtr b; Float2 alpha_beta; };
-//       struct DemoAxpbyOut { Span<float> dst; };
-//   }
-//   inline constexpr vkrt::KernelSpec<vkrt::slang::DemoAxpbyIn, vkrt::slang::DemoAxpbyOut> kDemoAxpby = ...;
+//   using DemoAxpbyIn_t  = vkrt::slang::DemoAxpbyIn;  // { FloatPtr a; FloatPtr b; Float2 alpha_beta; }
+//   using DemoAxpbyOut_t = vkrt::slang::DemoAxpbyOut; // { Span<float> dst; }
+//   struct DemoAxpbyArgs { DemoAxpbyIn input; DemoAxpbyOut output; };
+//   inline constexpr DemoAxpbyKernel kDemoAxpby = ...;
 
 #include <cmath>
 #include <cstdint>
@@ -112,16 +111,13 @@ int main() {
         vkrt::Batch batch = dev.batch();
         dev.fill(gpu_tmp.slice, 0u);
 
-        // Pass the generated `In`/`Out` structs as variables (or inline like Way 1).
-        const vkrt::slang::DemoAxpbyIn in{
-            .a = gpu_a.addr(),
-            .b = gpu_b.addr(),
-            .alpha_beta = {kAlpha, kBeta},
-        };
-        const vkrt::slang::DemoAxpbyOut out{
-            .dst = {gpu_tmp.slice.addr, kCount},
-        };
-        kDemoAxpby.launch(dev, grid, in, out);
+        // Populate named shader parameters step-by-step (or pass `{.input = ..., .output = ...}` inline).
+        DemoAxpbyArgs args{};
+        args.input.a          = gpu_a.addr();
+        args.input.b          = gpu_b.addr();
+        args.input.alpha_beta = {kAlpha, kBeta};
+        args.output.dst       = {gpu_tmp.slice.addr, kCount};
+        kDemoAxpby.launch(dev, grid, args);
 
         dev.copy(gpu_tmp.slice, gpu_out.slice());
     } // RAII cleanup: `batch` submits & syncs first, then `scope` frees `gpu_tmp`.
