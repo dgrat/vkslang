@@ -12,15 +12,15 @@
 // 256 threads per workgroup is a good default to keep GPU cores busy.
 static const uint kThreadsPerGroup = 256u;
 
-// GPU pointer + length, so the shader knows where the buffer ends.
-public struct Span<T> {
+// GPU pointer + N-D shape, so the shader knows where the buffer ends.
+public struct DeviceView<T, let Rank : int = 1> {
     public T*   data;
-    public uint len;
+    public uint shape[Rank];
 };
 
 // Read-only inputs sent from C++ via push constants (fast, no descriptor sets).
 // Struct rules (checked at build time by `spv_header_gen` and C++ `PushArg`):
-//   1. Fields must be >= 32 bits (`float`, `uint`, `int`, `T*`, `float2`, `Span<T>`).
+//   1. Fields must be >= 32 bits (`float`, `uint`, `int`, `T*`, `float2`, `DeviceView<T, Rank>`).
 //      Do not use `bool` or 16-bit types (use `uint` flags instead).
 //   2. Combined size of all `uniform` structs must be <= 160 bytes (`vkrt::kMaxPushBytes`).
 //   3. `In` = read-only vs. `Out` = writable is a convention checked on CPU by `stager`.
@@ -32,7 +32,7 @@ public struct DemoAxpbyIn {
 
 // Writable output buffer where the shader stores results.
 public struct DemoAxpbyOut {
-    public Span<float> dst;
+    public DeviceView<float> dst;
 };
 
 // Compute entry point (256 threads run this in parallel per workgroup).
@@ -50,7 +50,7 @@ void demo_axpby(uint3 group_id : SV_GroupID,     // Workgroup index (x, y, z)
     let i = (group_id.y * 65535u + group_id.x) * kThreadsPerGroup + local_id;
 
     // Exit extra threads so we never read or write past the end of the buffer.
-    if (i >= output.dst.len) return;
+    if (i >= output.dst.shape[0]) return;
 
     // Run the math in parallel for element `i`.
     output.dst.data[i] = input.alpha_beta.x * input.a[i]

@@ -21,7 +21,7 @@
 //
 // Generated C++ types from `demo.slang`:
 //   using DemoAxpbyIn_t  = vkrt::slang::DemoAxpbyIn;  // { FloatPtr a; FloatPtr b; Float2 alpha_beta; }
-//   using DemoAxpbyOut_t = vkrt::slang::DemoAxpbyOut; // { Span<float> dst; }
+//   using DemoAxpbyOut_t = vkrt::slang::DemoAxpbyOut; // { DeviceView<float, 1> dst; }
 //   struct DemoAxpbyArgs { DemoAxpbyIn input; DemoAxpbyOut output; };
 //   inline constexpr vkrt::Kernel<DemoAxpbyArgs, DemoAxpbyIn_t, DemoAxpbyOut_t> kDemoAxpby = ...;
 

@@ -39,22 +39,22 @@ public:
         return _slice.subslice(elem_offset * sizeof(T), elem_count * sizeof(T));
     }
 
-    // Returns a Slang Span<T> covering [elem_offset, elem_offset + elem_count) (0 = remainder).
-    [[nodiscard]] constexpr slang::Span<std::remove_cv_t<T>> span(std::size_t elem_offset = 0,
-                                                                  std::size_t elem_count = 0) const noexcept {
-        assert(elem_offset <= _count && "ArenaView::span offset out of bounds");
+    // Returns a 1D DeviceView<T> covering [elem_offset, elem_offset + elem_count) (0 = remainder).
+    [[nodiscard]] constexpr DeviceView<std::remove_cv_t<T>, 1u> view(std::size_t elem_offset = 0,
+                                                                     std::size_t elem_count = 0) const noexcept {
+        assert(elem_offset <= _count && "ArenaView::view offset out of bounds");
         const std::size_t avail = _count - elem_offset;
         const std::size_t len = (elem_count == 0) ? avail : elem_count;
-        assert(len <= avail && len <= UINT32_MAX && "ArenaView::span length out of bounds");
-        return {_slice.addr + elem_offset * sizeof(T), static_cast<std::uint32_t>(len)};
+        assert(len <= avail && len <= UINT32_MAX && "ArenaView::view length out of bounds");
+        return {_slice.addr + elem_offset * sizeof(T), {static_cast<std::uint32_t>(len)}};
     }
 
-    // Implicitly views an ArenaView<T> as a BufferSlice, DevicePtr<T>, or Slang Span<T>.
+    // Implicitly views an ArenaView<T> as a BufferSlice, DevicePtr<T>, or 1D DeviceView<T>.
     constexpr operator BufferSlice() const noexcept { return _slice; }
     constexpr operator DevicePtr<std::remove_cv_t<T>>() const noexcept {
         return DevicePtr<std::remove_cv_t<T>>{_slice.addr};
     }
-    constexpr operator slang::Span<std::remove_cv_t<T>>() const noexcept { return span(); }
+    constexpr operator DeviceView<std::remove_cv_t<T>, 1u>() const noexcept { return view(); }
 
 private:
     BufferSlice _slice{};
@@ -63,7 +63,7 @@ private:
 
 static_assert(std::is_convertible_v<ArenaView<float>, BufferSlice>);
 static_assert(std::is_convertible_v<ArenaView<float>, DevicePtr<float>>);
-static_assert(std::is_convertible_v<ArenaView<float>, slang::Span<float>>);
+static_assert(std::is_convertible_v<ArenaView<float>, DeviceView<float>>);
 
 class ScratchArena;
 

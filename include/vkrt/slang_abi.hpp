@@ -74,7 +74,7 @@ static_assert(sizeof(Int3) == 12u && alignof(Int3) == 4u);
 static_assert(sizeof(Int4) == 16u && alignof(Int4) == 4u);
 
 // Typed 64-bit PhysicalStorageBuffer pointer aliases (explicit from raw uint64_t).
-// DeviceAddr and Span<T> are defined in <vkrt/buffer.hpp> and re-exposed in vkrt::slang.
+// DeviceAddr and DeviceView<T, Rank> are defined in <vkrt/buffer.hpp> and re-exposed in vkrt::slang.
 using FloatPtr   = DevicePtr<float>;
 using Float2Ptr  = DevicePtr<Float2>;
 using Float3Ptr  = DevicePtr<Float3>;
@@ -89,45 +89,6 @@ using U64Ptr     = DevicePtr<std::uint64_t>;
 using Uvec2Ptr   = DevicePtr<Uint2>;
 using Uvec3Ptr   = DevicePtr<Uint3>;
 using Uvec4Ptr   = DevicePtr<Uint4>;
-
-// 2D row-major BDA matrix view matching Slang MatrixView<T> (16 B scalar layout).
-template <typename T = float>
-struct MatrixView {
-    static constexpr std::uint32_t kScalarBytes = 16u;
-    static constexpr std::uint32_t kScalarAlign = 8u;
-    DeviceAddr data = 0;
-    std::uint32_t rows = 0u;
-    std::uint32_t cols = 0u;
-
-    [[nodiscard]] constexpr bool empty() const noexcept { return data == 0 || rows == 0u || cols == 0u; }
-    [[nodiscard]] constexpr std::size_t size() const noexcept { return static_cast<std::size_t>(rows) * cols; }
-
-    template <typename U = T>
-    [[nodiscard]] constexpr std::size_t bytes() const noexcept {
-        return size() * sizeof(U);
-    }
-
-    // Returns a GPU sub-view over contiguous rows [first_row, first_row + row_count).
-    template <typename U = T>
-    [[nodiscard]] constexpr MatrixView row_range(std::uint32_t first_row, std::uint32_t row_count) const noexcept {
-        assert(first_row <= rows && row_count <= rows - first_row && "MatrixView row_range out of bounds");
-        return {data + static_cast<std::uint64_t>(first_row) * cols * sizeof(U), row_count, cols};
-    }
-
-    // Builds a bounds-checked 2D GPU view rooted at a vkrt::BufferSlice (+ optional byte offset).
-    template <typename U = T>
-    [[nodiscard]] static constexpr MatrixView from(BufferSlice slice, std::uint32_t row_count,
-                                                   std::uint32_t col_count, std::size_t byte_offset = 0) noexcept {
-        assert(byte_offset <= slice.bytes &&
-               static_cast<std::size_t>(row_count) * col_count * sizeof(U) <= slice.bytes - byte_offset &&
-               "MatrixView::from out of slice bounds");
-        return {slice.addr + byte_offset, row_count, col_count};
-    }
-};
-
-static_assert(sizeof(MatrixView<float>) == 16u && std::is_trivially_copyable_v<MatrixView<float>>);
-static_assert(offsetof(MatrixView<float>, data) == 0u && offsetof(MatrixView<float>, rows) == 8u &&
-              offsetof(MatrixView<float>, cols) == 12u);
 
 } // namespace vkrt::slang
 
@@ -153,10 +114,10 @@ struct SlabLayout {
         return alloc_bytes(count * sizeof(T));
     }
 
-    // Reserves a [rows x cols] 2D matrix view and returns its bound MatrixView<T>.
+    // Reserves a [rows x cols] 2D view and returns its bound DeviceView<T, 2>.
     template <typename T = float>
-    [[nodiscard]] constexpr slang::MatrixView<T> tensor(std::uint32_t rows, std::uint32_t cols) noexcept {
-        return {alloc_bytes(static_cast<std::size_t>(rows) * cols * sizeof(T)), rows, cols};
+    [[nodiscard]] constexpr DeviceView<T, 2u> tensor(std::uint32_t rows, std::uint32_t cols) noexcept {
+        return {alloc_bytes(static_cast<std::size_t>(rows) * cols * sizeof(T)), {rows, cols}};
     }
 };
 

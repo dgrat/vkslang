@@ -4,49 +4,84 @@
 
 `vkslang` lets you write GPU compute shaders in [Slang](https://shader-slang.org/) and run them from clean C++23 on NVIDIA, AMD, and Intel GPUs. You do not need descriptor sets, manual push constant offsets, or `<vulkan/...>` headers in your app code.
 
+**Documentation:**
+* [`vkrt`](docs/vkrt.md) — Scope, public type legend, and advanced compute/DMA snippets ([full demo](examples/vkrt_demo/demo.cpp))
+* [`vkstream`](docs/vkstream.md) — Scope, public type legend, and streaming/tiling snippets ([full demo](examples/vkstream_demo/demo.cpp))
+
 ## What `vkslang` Does
 
-* **Portable GPU compute:** Run fast compute kernels on any Vulkan 1.3 GPU for ML inference, linear algebra, simulations, or signal processing without CUDA lock in.
-* **Type safe shader launches:** Write `0..N` `uniform` structs in Slang up to 160 bytes. At build time, `spv_header_gen` reads the compiled SPIR-V and generates C++23 structs (`<Struct>_t`) with typed `DevicePtr<T>` fields, a named `<Kernel>Args` struct, `static_assert` layout checks, and a ready to use `Kernel` object.
-* **Zero overhead hot paths:** Uses typed 64 bit Buffer Device Address (BDA) pointers, `ScratchArena` for instant temporary GPU memory, and RAII `Batch` command recording.
-* **Data larger than VRAM:** The `vkstream` library adds pipelined host to GPU DMA, automatic LRU and PingPong VRAM caching, N dimensional tensor tiling, and multi GPU work stealing.
+* **Portable GPU compute:** Run fast compute shaders on NVIDIA, AMD, and Intel Vulkan 1.3 GPUs (ML inference, linear algebra, simulations, signal processing) without CUDA lock-in.
+* **Type-safe shader launches:** Write `0..N` `uniform` structs in Slang (up to 160 bytes). At build time, `spv_header_gen` reads the compiled shader and generates matching C++23 structs (`<Struct>_t`), a `<Kernel>Args` struct, layout checks, and a ready-to-use `Kernel` object.
+* **Fast hot paths:** Uses 64-bit GPU pointers directly, `ScratchArena` for instant temporary GPU memory, and `Batch` to send many GPU commands in one go.
+* **Data larger than VRAM:** `vkstream` adds background CPU-to-GPU streaming, automatic VRAM caching (LRU / PingPong / LFU), tensor tiling, and multi-GPU work sharing.
 
-## Quick Example
+## Quick Examples
 
-**Shader (`demo.slang`):**
+**1. Shader (`demo.slang`) + Easy Mode (`vkrt::eval`):** best for quick tests — automatically uploads CPU vectors and downloads the result:
 ```slang
 public struct DemoAxpbyIn  { public float* a; public float* b; public float2 alpha_beta; };
-public struct DemoAxpbyOut { public Span<float> dst; };
+public struct DemoAxpbyOut { public DeviceView<float> dst; };
 
 [shader("compute")][numthreads(256, 1, 1)]
 void demo_axpby(uint3 group_id : SV_GroupID, uint local_id : SV_GroupIndex,
                 uniform DemoAxpbyIn input, uniform DemoAxpbyOut output) {
     let i = (group_id.y * 65535u + group_id.x) * 256u + local_id;
-    if (i >= output.dst.len) return;
+    if (i >= output.dst.shape[0]) return;
     output.dst.data[i] = input.alpha_beta.x * input.a[i] + input.alpha_beta.y * input.b[i];
 }
 ```
 
-**C++ (`demo.cpp`):**
 ```cpp
 #include <vkrt/vkrt.hpp>
-#include "demo_axpby_spv.hpp" // Generated from demo.slang
+#include "demo_axpby_spv.hpp" // Generated from demo.slang (DemoAxpbyArgs, kDemoAxpby, ...)
 
 vkrt::ComputeDevice dev = vkrt::ComputeDevice::create();
-const vkrt::Grid grid = kDemoAxpby.grid_linear_2d(count);
+const vkrt::Grid grid = kDemoAxpby.grid_linear_2d(count); // Enough thread groups for `count` items
 
 vkrt::eval(dev, [&](vkrt::HostIO& io) noexcept {
-    // io.in() and io.out() return ArenaView<T>, which converts to DevicePtr<T> or Span<T>.
+    // io.in() uploads CPU data; io.out() reserves GPU output and downloads it when done.
     kDemoAxpby.launch(dev, grid,
                       {.a = io.in(a), .b = io.in(b), .alpha_beta = {2.5f, -0.75f}},
                       {.dst = io.out(out)});
-
-    // Or fill the generated <Kernel>Args struct directly:
-    DemoAxpbyArgs args{};
-    args.input  = {.a = io.in(a), .b = io.in(b), .alpha_beta = {2.5f, -0.75f}};
-    args.output = {.dst = io.out(out)};
-    kDemoAxpby.launch(dev, grid, args);
 });
+```
+
+**2. Fast Mode (`vkrt::Buffer<T>` + `vkrt::ScopedBatch`):** keep data on the GPU across many runs and reuse instant scratch memory ([full demo](examples/vkrt_demo/demo.cpp)):
+
+```cpp
+vkrt::Buffer<float> gpu_a = dev.alloc_device<float>(count);
+vkrt::Buffer<float> gpu_b = dev.alloc_device<float>(count);
+vkrt::Buffer<float> gpu_out = dev.alloc_device<float>(count);
+(void)gpu_a.upload(a);
+(void)gpu_b.upload(b);
+
+{
+    vkrt::ScopedBatch guard = dev.scoped_batch();
+    vkrt::ArenaView<float> tmp = guard.alloc<float>(count, 0.0f); // Instant temporary GPU array
+
+    DemoAxpbyArgs args{};
+    args.input  = {.a = gpu_a, .b = gpu_b, .alpha_beta = {2.5f, -0.75f}};
+    args.output = {.dst = tmp};
+    kDemoAxpby.launch(dev, grid, args);
+    dev.copy(tmp, gpu_out);
+} // Runs the batch, waits for the GPU, and frees `tmp` in 0 ns
+```
+
+**3. Data Larger Than VRAM (`vkstream::StreamCache` + `SlotGuard`):** keep 8 blocks in CPU RAM and automatically swap them through 4 VRAM cache slots ([full demo](examples/vkstream_demo/demo.cpp)):
+
+```cpp
+#include <vkstream/vkstream.hpp>
+
+vkstream::StreamCache cache;
+cache.init(dev, block_views, {.policy = vkstream::EvictionPolicy::Lru}); // Keep recently used blocks
+(void)cache.add_slab_slots(4u, block_bytes, vkstream::SlotClass::General);
+
+cache.begin_step();
+for (vkstream::UnitId id : access_order) {
+    // Loads block `id` into VRAM if missing, and locks its slot until `}`
+    vkstream::SlotGuard slot{cache, id};
+    use_device_addr(slot.addr()); // 64-bit GPU address to pass to your shader
+}
 ```
 
 ## Components

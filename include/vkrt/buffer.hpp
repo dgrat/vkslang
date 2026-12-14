@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cassert>
 #include <concepts>
 #include <cstddef>
@@ -10,25 +11,6 @@
 #include <type_traits>
 
 namespace vkrt {
-
-namespace slang {
-
-// 64-bit PhysicalStorageBuffer device address matching Slang pointer layout.
-using DeviceAddr = std::uint64_t;
-
-// 1D contiguous BDA span matching Slang Span<T> (12 B scalar layout, no tail padding).
-template <typename T = float>
-struct Span {
-    static constexpr std::uint32_t kScalarBytes = 12u;
-    static constexpr std::uint32_t kScalarAlign = 8u;
-    DeviceAddr data = 0;
-    std::uint32_t len = 0u;
-};
-
-static_assert(offsetof(Span<float>, data) == 0u && offsetof(Span<float>, len) == 8u);
-static_assert(std::is_aggregate_v<Span<float>> && std::is_trivially_copyable_v<Span<float>>);
-
-} // namespace slang
 
 struct BufferImpl;
 
@@ -107,6 +89,54 @@ struct BufferSlice {
         return download(std::as_writable_bytes(std::span{dst}), src_offset);
     }
 };
+
+// N-dimensional row-major GPU view matching Slang DeviceView<T, Rank> (8 + 4*Rank B scalar layout).
+template <typename T = float, std::size_t Rank = 1u>
+    requires (Rank >= 1u)
+struct DeviceView {
+    static constexpr std::uint32_t kScalarBytes = 8u + static_cast<std::uint32_t>(Rank) * 4u;
+    static constexpr std::uint32_t kScalarAlign = 8u;
+    std::uint64_t data = 0;
+    std::array<std::uint32_t, Rank> shape{};
+
+    [[nodiscard]] constexpr std::uint32_t len() const noexcept requires (Rank == 1u) { return shape[0]; }
+    [[nodiscard]] constexpr std::uint32_t rows() const noexcept requires (Rank == 2u) { return shape[0]; }
+    [[nodiscard]] constexpr std::uint32_t cols() const noexcept requires (Rank == 2u) { return shape[1]; }
+    [[nodiscard]] constexpr bool empty() const noexcept { return data == 0 || size() == 0u; }
+
+    [[nodiscard]] constexpr std::size_t size() const noexcept {
+        std::size_t n = 1u;
+        for (std::uint32_t d : shape) n *= d;
+        return n;
+    }
+
+    template <typename U = T>
+    [[nodiscard]] constexpr std::size_t bytes() const noexcept { return size() * sizeof(U); }
+
+    template <typename U = T>
+        requires (Rank == 2u)
+    [[nodiscard]] constexpr DeviceView row_range(std::uint32_t first, std::uint32_t count) const noexcept {
+        assert(first <= shape[0] && count <= shape[0] - first && "DeviceView::row_range out of bounds");
+        return {data + static_cast<std::uint64_t>(first) * shape[1] * sizeof(U), {count, shape[1]}};
+    }
+
+    template <typename U = T, std::convertible_to<std::uint32_t>... Dims>
+        requires (sizeof...(Dims) == Rank)
+    [[nodiscard]] static constexpr DeviceView from(BufferSlice slice, Dims... dims) noexcept {
+        const DeviceView v{slice.addr, {static_cast<std::uint32_t>(dims)...}};
+        assert(v.template bytes<U>() <= slice.bytes && "DeviceView::from out of slice bounds");
+        return v;
+    }
+};
+
+static_assert(offsetof(DeviceView<float>, data) == 0u && offsetof(DeviceView<float>, shape) == 8u);
+static_assert(sizeof(DeviceView<float, 1u>) == 16u && sizeof(DeviceView<float, 2u>) == 16u);
+static_assert(std::is_aggregate_v<DeviceView<float>> && std::is_trivially_copyable_v<DeviceView<float>>);
+
+namespace slang {
+using DeviceAddr = std::uint64_t;
+using vkrt::DeviceView;
+} // namespace slang
 
 // Move-only RAII owner of a raw Vulkan buffer + memory allocation behind the Vulkan firewall.
 class RawBuffer {
@@ -213,24 +243,24 @@ public:
         return _raw.slice(elem_offset * sizeof(T), elem_count * sizeof(T));
     }
 
-    // Returns a Slang Span<T> covering [elem_offset, elem_offset + elem_count) (0 = remainder).
-    [[nodiscard]] slang::Span<std::remove_cv_t<T>> span(std::size_t elem_offset = 0,
-                                                        std::size_t elem_count = 0) const noexcept {
+    // Returns a 1D DeviceView<T> covering [elem_offset, elem_offset + elem_count) (0 = remainder).
+    [[nodiscard]] DeviceView<std::remove_cv_t<T>, 1u> view(std::size_t elem_offset = 0,
+                                                           std::size_t elem_count = 0) const noexcept {
         const std::size_t total = size();
-        assert(elem_offset <= total && "Buffer::span offset out of bounds");
+        assert(elem_offset <= total && "Buffer::view offset out of bounds");
         const std::size_t avail = total - elem_offset;
         const std::size_t len = (elem_count == 0) ? avail : elem_count;
-        assert(len <= avail && len <= UINT32_MAX && "Buffer::span length out of bounds");
-        return {_raw.addr() + elem_offset * sizeof(T), static_cast<std::uint32_t>(len)};
+        assert(len <= avail && len <= UINT32_MAX && "Buffer::view length out of bounds");
+        return {_raw.addr() + elem_offset * sizeof(T), {static_cast<std::uint32_t>(len)}};
     }
 
-    // Implicitly views an lvalue Buffer<T> as a BufferSlice, DevicePtr<T>, or Slang Span<T> (rvalues deleted).
+    // Implicitly views an lvalue Buffer<T> as a BufferSlice, DevicePtr<T>, or 1D DeviceView<T> (rvalues deleted).
     operator BufferSlice() const & noexcept { return slice(); }
     operator BufferSlice() const && = delete;
     operator DevicePtr<std::remove_cv_t<T>>() const & noexcept { return DevicePtr<std::remove_cv_t<T>>{_raw.addr()}; }
     operator DevicePtr<std::remove_cv_t<T>>() const && = delete;
-    operator slang::Span<std::remove_cv_t<T>>() const & noexcept { return span(); }
-    operator slang::Span<std::remove_cv_t<T>>() const && = delete;
+    operator DeviceView<std::remove_cv_t<T>, 1u>() const & noexcept { return view(); }
+    operator DeviceView<std::remove_cv_t<T>, 1u>() const && = delete;
 
     // Uploads elements from host memory synchronously.
     [[nodiscard]] bool upload(std::span<const T> src, std::size_t elem_offset = 0) noexcept {
@@ -253,7 +283,7 @@ static_assert(!std::is_convertible_v<Buffer<float>&&, BufferSlice>);
 static_assert(std::is_convertible_v<const Buffer<float>&, DevicePtr<float>>);
 static_assert(!std::is_convertible_v<Buffer<float>&&, DevicePtr<float>>);
 static_assert(!std::is_convertible_v<std::uint64_t, DevicePtr<float>>);
-static_assert(std::is_convertible_v<const Buffer<float>&, slang::Span<float>>);
-static_assert(!std::is_convertible_v<Buffer<float>&&, slang::Span<float>>);
+static_assert(std::is_convertible_v<const Buffer<float>&, DeviceView<float>>);
+static_assert(!std::is_convertible_v<Buffer<float>&&, DeviceView<float>>);
 
 } // namespace vkrt

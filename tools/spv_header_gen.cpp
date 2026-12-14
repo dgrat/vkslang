@@ -480,7 +480,7 @@ public:
             if (_resolved_done[ptr.elem_type]) continue;
             const std::string base = strip_slang_suffix(_names[ptr.elem_type]);
             if (!is_valid_cpp_ident(base) || base == "bf16" || base == "bfloat16_t" ||
-                base.starts_with("_Array_") || base == "Span" || base == "MatrixView") {
+                base.starts_with("_Array_") || base == "DeviceView") {
                 continue;
             }
             const std::size_t saved_emitted = _emitted_structs.size();
@@ -941,16 +941,22 @@ private:
             return resolve_type(node.members[0].type_id, out, silent);
         }
 
-        // 2. Canonical generic 1D/2D views: Span<T> and MatrixView<T>.
-        if ((base == "Span" && node.members.size() == 2u) ||
-            (base == "MatrixView" && node.members.size() == 3u)) {
+        // 2. Canonical N-D GPU view: DeviceView<T, Rank> { T* data; uint shape[Rank]; }.
+        if (base == "DeviceView" && node.members.size() == 2u) {
             const SpvTypeNode& m0 = _types[node.members[0].type_id];
-            if ((m0.kind == SpvKind::Pointer || m0.kind == SpvKind::ForwardPointer) &&
+            std::uint32_t m1_id = node.members[1].type_id;
+            if (m1_id < _types.size() && _types[m1_id].kind == SpvKind::Struct && _types[m1_id].members.size() == 1u) {
+                m1_id = _types[m1_id].members[0].type_id;
+            }
+            const SpvTypeNode& m1 = _types[m1_id];
+            const std::uint32_t rank = (m1.kind == SpvKind::Array) ? m1.count : 1u;
+            if (rank >= 1u &&
+                (m0.kind == SpvKind::Pointer || m0.kind == SpvKind::ForwardPointer) &&
                 m0.storage_class == kStoragePhysStorageBuffer) {
-                const std::string elem = resolve_view_elem_type(m0.elem_type);
-                const std::string unq = base + "<" + elem + ">";
-                const std::uint32_t sc_bytes = (base == "Span") ? 12u : 16u;
-                out = {unq, "vkrt::slang::" + unq, base, sc_bytes, 8u, 16u, 8u, false};
+                const std::string unq = "DeviceView<" + resolve_view_elem_type(m0.elem_type) + ", " +
+                                        std::to_string(rank) + ">";
+                const std::uint32_t sc_bytes = 8u + rank * 4u;
+                out = {unq, "vkrt::" + unq, base, sc_bytes, 8u, (sc_bytes + 7u) & ~7u, 8u, false};
                 return true;
             }
         }

@@ -1,109 +1,110 @@
-# `vkstream`: C++23 VRAM Streaming and Tiling over `vkrt`
+# `vkstream`: VRAM Streaming, Caching, and Tiling
 
-Standalone streaming, caching, and tiling layer over `vkrt`. It links only against `vkrt` with no application or Vulkan header dependencies.
+See [README](../README.md) for quick examples, [vkrt](vkrt.md) for the underlying GPU runtime, and [examples/vkstream_demo/demo.cpp](../examples/vkstream_demo/demo.cpp) for the full runnable walkthrough.
 
-## Why `vkstream` Exists
+## Scope
 
-* **Data larger than VRAM:** Large models or datasets often do not fit into GPU memory at once, so chunks must stream from host RAM or mapped files.
-* **Single copies slow down PCIe:** Single threaded `memcpy` can lag behind PCIe speed, and stopping the GPU for each transfer wastes compute time.
-* **Reusable streaming helpers:** Instead of writing chunk math, staging buffers, and cache eviction logic in every app, `vkstream` provides these tools in one place.
+`vkstream` is built for datasets and model weights that are larger than GPU VRAM: it streams chunks over PCIe, caches hot blocks in fixed VRAM slots, and splits large tensors into small strips or 2D tiles.
+It is **not** a shader library or file/network loader — it expects byte spans or arrays already in host RAM (or `mmap`) and calls your own `vkrt` kernels on each piece.
 
-## How It Works
+## Public Types & Helpers Legend
 
-1. **Pipelined DMA (`DmaPipe`):** Splits large blobs into 16 MiB chunks and alternates between two staging buffers using parallel host copies and the GPU transfer queue. While chunk 1 moves over PCIe, the CPU prepares chunk 2. On unified memory or ReBAR GPUs, staging copies are skipped.
-2. **VRAM Cache (`HostStagingPool` and `StreamCache`):**
-   * `HostStagingPool` packs frequently used blocks (`UnitId`) into 64 byte aligned pinned host slabs so the GPU can DMA them directly without CPU `memcpy`.
-   * `StreamCache` manages fixed VRAM slots (`Lru`, `PingPong`, or `Lfu` eviction). Hits return the 64 bit GPU address right away. Misses start an async transfer and make the GPU wait on a timeline semaphore.
-   * `prefetch(...)` and `SlotGuard(..., next)` overlap the next transfer with active GPU work. `ScopedExpansion` temporarily borrows free VRAM for extra slots and frees them when the scope ends.
-3. **Automatic Striping (`tiled.hpp`):** When a tensor does not fit in VRAM, `compute_strip` calculates how many outer slices fit inside a memory budget. `stream` uploads, runs your compute callback, and downloads strip by strip. `Tile2D` handles 2D submatrices, and `stream_multi_gpu` splits work across multiple GPUs using work stealing.
+| Type / Helper | Header | What it is & why you use it |
+| :--- | :--- | :--- |
+| `DmaPipe` | [dma_pipe.hpp](../include/vkstream/dma_pipe.hpp) | Fast 2-buffer uploader. Splits big RAM blocks into 16 MiB chunks so CPU copies and PCIe transfers overlap (skips staging on shared-memory GPUs). |
+| `HostStagingPool` | [stream_cache.hpp](../include/vkstream/stream_cache.hpp) | Copies read-only RAM blocks into GPU-friendly pinned memory once, so `StreamCache` can pull them straight into VRAM without extra CPU copies. |
+| `StreamCache` | [stream_cache.hpp](../include/vkstream/stream_cache.hpp) | Fixed-size VRAM cache indexed by `UnitId` (`uint32_t`). Loads missing blocks on demand and replaces old ones when full. |
+| `StreamCacheConfig`, `EvictionPolicy`, `SlotClass` | [stream_cache.hpp](../include/vkstream/stream_cache.hpp) | Cache settings: choose how full slots are replaced (`Lru` = oldest, `PingPong` = alternating, `Lfu` = least used) and `General` vs `Dedicated` slots. |
+| `SlotGuard` | [stream_cache.hpp](../include/vkstream/stream_cache.hpp) | Safety lock for one block: loads it if missing, gives you `.addr()`, and auto-unlocks at `}` so nothing replaces it while your shader runs. |
+| `ScopedExpansion` | [stream_cache.hpp](../include/vkstream/stream_cache.hpp) | Temporarily borrows extra free VRAM for more cache slots during a heavy step, then gives that VRAM back at `}`. |
+| `CacheStats` | [stream_cache.hpp](../include/vkstream/stream_cache.hpp) | Simple counters from `cache.stats()` (`hits`, `misses`, `bytes_streamed`, `vram_bytes`, slot counts) to check cache efficiency. |
+| `HostView<T, Rank>` | [tiled.hpp](../include/vkstream/tiled.hpp) | Lightweight N-D shape wrapper over a flat CPU array (mirrors `vkrt::DeviceView<T, Rank>`) — no copying, just slice math. |
+| `compute_strip`, `stream`, `stream_in` | [tiled.hpp](../include/vkstream/tiled.hpp) | Figures out how many outer slices fit your VRAM budget (`compute_strip`), then loops upload → your GPU work → download (`stream` / `stream_in`). |
+| `Tile2D`, `upload_tile`, `download_tile` | [tiled.hpp](../include/vkstream/tiled.hpp) | Coordinates and helpers to move rectangular 2D sub-blocks when a matrix is too wide or tall to fit in VRAM. |
+| `stream_multi_gpu` | [tiled.hpp](../include/vkstream/tiled.hpp) | Splits a list of work items across 1..N GPUs; each GPU automatically grabs the next free chunk until all work is done. |
 
-## Building Blocks
+## Usage Snippets
 
-* **`DmaPipe`** ([dma_pipe.hpp](../include/vkstream/dma_pipe.hpp)): Pipelined 2 slot PingPong DMA (16 MiB chunks, parallel `memcpy`, and `transfer_async` via timeline semaphores) plus a fast path for unified memory.
-* **`HostStagingPool`** ([stream_cache.hpp](../include/vkstream/stream_cache.hpp)): Packs host blobs 64 byte aligned into pinned `HOST_CACHED` slabs up to 1 GiB for zero copy DMA.
-* **`StreamCache`, `SlotGuard`, and `ScopedExpansion`** ([stream_cache.hpp](../include/vkstream/stream_cache.hpp)): Slabbed VRAM cache with O(1) `UnitId` lookup, `Lru`, `PingPong`, and `Lfu` eviction, async prefetch, lazy batch submit, and temporary RAII pool growth.
-* **`tiled.hpp`** ([tiled.hpp](../include/vkstream/tiled.hpp)): N dimensional `TensorSpan<T, Rank>` (including `MatrixSpan<T>`), `compute_strip`, `stream`, `stream_in`, `Tile2D` (`upload_tile` and `download_tile`), and `stream_multi_gpu`.
+Short snippets covering every item in the legend above (for complete programs, see [examples/vkstream_demo/demo.cpp](../examples/vkstream_demo/demo.cpp)).
 
-## Example 1: Pipelined Host to VRAM DMA (`DmaPipe`)
+### 1. Fast Bulk Upload (`DmaPipe`)
+
+A single giant copy leaves the GPU waiting. `DmaPipe` splits big uploads (tens of MiB+) into chunks so the CPU prepares chunk `N+1` while chunk `N` travels over PCIe (timeline steps must strictly increase):
 
 ```cpp
-// 1. Open GPU and create a DMA pipe with 2 ping pong staging buffers.
-vkrt::ComputeDevice dev = vkrt::ComputeDevice::create();
 vkstream::DmaPipe pipe{dev};
-
-// 2. Allocate host data and destination VRAM buffer.
-std::vector<std::byte> host_blob(64ULL << 20); // 64 MiB in RAM
-vkrt::RawBuffer vram_dst = dev.alloc_raw_device(host_blob.size());
-
-// 3. Query how many 16 MiB steps are needed (4 for 64 MiB, 1 on UMA).
-//    vram_dst converts implicitly to BufferSlice.
 const std::uint64_t steps = pipe.required_steps(host_blob.size(), vram_dst);
-
-// 4. Start pipelined transfer using timeline steps 1..steps.
-if (pipe.stream_async(host_blob, vram_dst, 1ULL, steps)) {
-    // 5. Make the GPU wait for transfer step without blocking the CPU.
-    dev.wait_transfer_on_gpu(steps);
+const std::uint64_t first = dev.transfer_step() + 1ULL;
+const std::uint64_t last  = first + steps - 1ULL;
+if (pipe.stream_async(host_blob, vram_dst, first, last)) {
+    dev.wait_transfer_on_gpu(last); // Next compute launch waits on GPU; CPU keeps going
 }
 ```
 
-## Example 2: `StreamCache`, `SlotGuard`, and `ScopedExpansion`
+### 2. VRAM Cache (`HostStagingPool`, `StreamCache`, `StreamCacheConfig`, `EvictionPolicy`, `SlotClass`, `SlotGuard`, `ScopedExpansion`, `CacheStats`)
+
+When you have many reusable blocks (like model layers) that do not all fit in VRAM, `StreamCache` keeps hot blocks on the GPU and swaps cold ones in automatically:
 
 ```cpp
-// 1. Initialize cache with host unit spans and eviction policy.
+vkstream::HostStagingPool pinned;
+(void)pinned.stage(dev, units, hot_order, host_budget); // Pin hot RAM blocks once for faster copies
+
 vkstream::StreamCache cache;
-cache.init(dev, unit_spans, {.policy = vkstream::EvictionPolicy::Lru});
-
-// 2. Add 16 fixed VRAM slots sized for the largest unit.
-(void)cache.add_slab_slots(16u, max_unit_bytes, vkstream::SlotClass::General);
-
-// 3. Optionally prewarm hot units so the cache does not start cold.
-cache.prewarm(hot_unit_ids);
+vkstream::StreamCacheConfig cfg{.policy = vkstream::EvictionPolicy::Lru};
+cache.init(dev, units, cfg, &pinned);
+(void)cache.add_slab_slots(4u, max_unit_bytes, vkstream::SlotClass::General);
+cache.prewarm(hot_order); // Preload hot blocks so the first step isn't cold
 
 {
-    // 4. Borrow free VRAM for extra slots; freed automatically at scope exit.
-    vkstream::ScopedExpansion extra{cache, free_extra_vram, max_unit_bytes};
-
-    // 5. Begin step and prefetch upcoming units asynchronously.
+    vkstream::ScopedExpansion extra{cache, free_vram_budget, max_unit_bytes}; // Extra VRAM, freed at }
     cache.begin_step();
-    cache.prefetch(upcoming_unit_ids);
-
-    for (vkstream::UnitId id : active_units) {
-        // 6. Acquire block id:
-        //    Hit: returns 64 bit GPU address immediately.
-        //    Miss: uploads and makes the GPU wait on the transfer semaphore.
-        vkstream::SlotGuard slot{cache, id};
-        use_device_addr(slot.addr());
-    }
-} // ScopedExpansion frees temporary slots here
+    cache.prefetch(upcoming_ids);        // Start loading next blocks in the background
+    vkstream::SlotGuard slot{cache, id}; // Loads on miss, locks slot until }
+    use_device_addr(slot.addr());
+}
+vkstream::CacheStats st = cache.stats(); // Check st.hits, st.misses, st.bytes_streamed
 ```
 
-## Example 3: Tensor Tiling (`TensorSpan`, `stream`, `Tile2D`, and `stream_multi_gpu`)
+### 3. Tensor & Accumulator Striping (`HostView`, `compute_strip`, `stream`, `stream_in`)
+
+When a tensor is bigger than VRAM, process it a few outer slices at a time (`gpu_in` / `gpu_out` only need room for `strip` slices). Use `stream` to download results per strip, or `stream_in` when you accumulate on GPU:
 
 ```cpp
-// 1. Describe tensors in host RAM (rank deduced from argument count, here 3D).
-vkstream::TensorSpan<const float, 3> in_3d{host_in.data(), num_seqs, seq_len, dim};
-vkstream::TensorSpan<float, 3>       out_3d{host_out.data(), num_seqs, seq_len, dim};
+vkstream::HostView<const float, 3> in_3d{host_in.data(), slices, rows, cols};
+vkstream::HostView<float, 3>       out_3d{host_out.data(), slices, rows, cols};
+const std::uint32_t strip = vkstream::compute_strip(in_3d, vram_budget); // How many slices fit
+vkrt::Buffer<float> gpu_in  = dev.alloc_device<float>(std::size_t{strip} * in_3d.slice_elems());
+vkrt::Buffer<float> gpu_out = dev.alloc_device<float>(std::size_t{strip} * out_3d.slice_elems());
 
-// 2. Compute how many outer slices fit inside vram_budget.
-const std::uint32_t strip = vkstream::compute_strip(in_3d, vram_budget);
-
-// 3. Allocate one reusable input and output strip buffer in VRAM.
-vkrt::Buffer<float> d_in  = dev.alloc_device<float>(std::size_t{strip} * in_3d.slice_elems());
-vkrt::Buffer<float> d_out = dev.alloc_device<float>(std::size_t{strip} * out_3d.slice_elems());
-
-// 4. Stream the full 3D tensor strip by strip: upload, compute, then download.
-const bool ok = vkstream::stream(
-    in_3d, out_3d, strip, d_in, d_out,
-    [&](std::uint32_t /*beg*/, std::uint32_t len) noexcept {
-        const std::size_t elems = std::size_t{len} * in_3d.slice_elems();
-        vkrt::Batch batch = dev.batch();
-        dev.copy(d_in.slice(0, elems), d_out.slice(0, elems));
-    });
+(void)vkstream::stream(in_3d, out_3d, strip, gpu_in, gpu_out,
+                       [&](std::uint32_t /*beg*/, std::uint32_t len) noexcept { /* launch kernel */ });
+(void)vkstream::stream_in(in_3d, strip, gpu_in,
+                          [&](std::uint32_t /*beg*/, std::uint32_t len) noexcept { /* accumulate */ });
 ```
 
-## Build and Run Demo
+### 4. 2D Matrix Tiles (`HostView<T, 2>`, `Tile2D`, `upload_tile`, `download_tile`)
 
-```bash
-cmake -B build && cmake --build build --target vkstream_demo -j8
-./build/vkstream_demo
+When a 2D matrix is too wide or tall for VRAM, cut out one rectangle (`Tile2D`) at a time — `upload_tile` / `download_tile` pack and unpack non-contiguous rows for you:
+
+```cpp
+vkstream::HostView<float, 2> host_mat{mat.data(), rows, cols};
+vkstream::Tile2D tile{.row_beg = 0, .rows = tile_r, .col_beg = 0, .cols = tile_c};
+std::vector<float> scratch; // Reused internally when tile width < matrix width
+(void)vkstream::upload_tile<float>(host_mat, tile, gpu_tile, scratch);
+// ... run kernel on gpu_tile ...
+(void)vkstream::download_tile<float>(gpu_tile, host_mat, tile, scratch);
+```
+
+### 5. Multi-GPU Work Sharing (`stream_multi_gpu`)
+
+If the machine has multiple GPUs, pass one per-GPU state struct per device (`gpu_slots`). Each GPU calls `steal` in a loop to grab the next unfinished chunk until `total_items` is done:
+
+```cpp
+// gpu_slots: one custom struct per GPU opened via ComputeDevice::create(i)
+(void)vkstream::stream_multi_gpu(std::span{gpu_slots}, total_items, /*enable_multi_gpu=*/true,
+                                 [&](auto& slot, auto& steal) noexcept -> bool {
+    return steal(/*chunk_cap=*/16u, [&](std::uint32_t beg, std::uint32_t len) noexcept {
+        return process_range(slot, beg, len);
+    });
+});
 ```

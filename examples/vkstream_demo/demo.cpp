@@ -120,8 +120,8 @@ int main() {
         for (std::size_t i = 0; i < kTotal; ++i) host_in[i] = static_cast<float>(i % 1000u);
 
         // Wrap the flat vectors with a 3D shape (16 x 64 x 256) with zero copy.
-        vkstream::TensorSpan<const float, 3u> in_3d{host_in.data(), kSlices, kRows, kCols};
-        vkstream::TensorSpan<float, 3u>       out_3d{host_out.data(), kSlices, kRows, kCols};
+        vkstream::HostView<const float, 3u> in_3d{host_in.data(), kSlices, kRows, kCols};
+        vkstream::HostView<float, 3u>       out_3d{host_out.data(), kSlices, kRows, kCols};
 
         // Pick the max slices per strip that fit our 256 KiB budget (here: 4 slices).
         constexpr std::size_t kTinyVramBudget = 256ULL << 10;

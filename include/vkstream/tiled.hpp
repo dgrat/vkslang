@@ -17,26 +17,26 @@
 
 namespace vkstream {
 
-// Lightweight non-owning N-dimensional row-major host tensor view (zero consumer dependencies).
-template <typename T, std::size_t Rank>
+// Lightweight non-owning N-dimensional row-major host view (mirrors vkrt::DeviceView<T, Rank>).
+template <typename T, std::size_t Rank = 1u>
     requires (Rank >= 1u)
-struct TensorSpan {
+struct HostView {
     T* data = nullptr;
     std::array<std::uint32_t, Rank> shape{};
 
-    constexpr TensorSpan() noexcept = default;
+    constexpr HostView() noexcept = default;
 
-    // Constructs an N-D tensor view from a base pointer and Rank dimension extents.
+    // Constructs an N-D host view from a base pointer and Rank dimension extents.
     template <std::convertible_to<std::uint32_t>... Dims>
         requires (sizeof...(Dims) == Rank)
-    constexpr TensorSpan(T* ptr, Dims... dims) noexcept
+    constexpr HostView(T* ptr, Dims... dims) noexcept
         : data(ptr), shape{static_cast<std::uint32_t>(dims)...} {}
 
-    // Allows implicit widening from TensorSpan<T, Rank> to TensorSpan<const T, Rank>.
-    constexpr operator TensorSpan<const T, Rank>() const noexcept
+    // Allows implicit widening from HostView<T, Rank> to HostView<const T, Rank>.
+    constexpr operator HostView<const T, Rank>() const noexcept
         requires (!std::is_const_v<T>)
     {
-        TensorSpan<const T, Rank> out{};
+        HostView<const T, Rank> out{};
         out.data = data;
         out.shape = shape;
         return out;
@@ -44,7 +44,7 @@ struct TensorSpan {
 
     [[nodiscard]] constexpr std::uint32_t extent(std::size_t axis) const noexcept { return shape[axis]; }
     [[nodiscard]] constexpr std::uint32_t outer() const noexcept { return shape[0]; }
-
+    [[nodiscard]] constexpr std::uint32_t len() const noexcept requires (Rank == 1u) { return shape[0]; }
     [[nodiscard]] constexpr std::uint32_t rows() const noexcept requires (Rank == 2u) { return shape[0]; }
     [[nodiscard]] constexpr std::uint32_t cols() const noexcept requires (Rank == 2u) { return shape[1]; }
 
@@ -70,15 +70,15 @@ struct TensorSpan {
 
     // Returns a contiguous span over outer slices [first, first + count) along Dim 0.
     [[nodiscard]] constexpr std::span<T> slices(std::uint32_t first, std::uint32_t count) const noexcept {
-        assert(first <= shape[0] && count <= shape[0] - first && "TensorSpan::slices out of bounds");
+        assert(first <= shape[0] && count <= shape[0] - first && "HostView::slices out of bounds");
         const std::size_t stride = slice_elems();
         return {data + static_cast<std::size_t>(first) * stride, static_cast<std::size_t>(count) * stride};
     }
 
-    // Returns a narrowed TensorSpan view over outer slices [first, first + count) along Dim 0.
-    [[nodiscard]] constexpr TensorSpan sub(std::uint32_t first, std::uint32_t count) const noexcept {
-        assert(first <= shape[0] && count <= shape[0] - first && "TensorSpan::sub out of bounds");
-        TensorSpan out = *this;
+    // Returns a narrowed HostView over outer slices [first, first + count) along Dim 0.
+    [[nodiscard]] constexpr HostView sub(std::uint32_t first, std::uint32_t count) const noexcept {
+        assert(first <= shape[0] && count <= shape[0] - first && "HostView::sub out of bounds");
+        HostView out = *this;
         out.data = data + static_cast<std::size_t>(first) * slice_elems();
         out.shape[0] = count;
         return out;
@@ -87,16 +87,13 @@ struct TensorSpan {
     // Adapts any external 2D view exposing .data, .rows, .cols members.
     template <typename View>
         requires (Rank == 2u)
-    [[nodiscard]] static constexpr TensorSpan from_matrix(const View& view) noexcept {
+    [[nodiscard]] static constexpr HostView from_matrix(const View& view) noexcept {
         return {view.data, view.rows, view.cols};
     }
 };
 
 template <typename T, std::convertible_to<std::uint32_t>... Dims>
-TensorSpan(T*, Dims...) -> TensorSpan<T, sizeof...(Dims)>;
-
-template <typename T>
-using MatrixSpan = TensorSpan<T, 2u>;
+HostView(T*, Dims...) -> HostView<T, sizeof...(Dims)>;
 
 // Iterates [0, total) in chunk-sized intervals invoking fn(beg, len).
 template <typename Fn>
@@ -119,18 +116,18 @@ void for_chunks(std::uint32_t total, std::uint32_t chunk, Fn&& fn) noexcept {
     return std::min<std::uint32_t>(total, static_cast<std::uint32_t>(blocks * step));
 }
 
-// Convenience overload deriving total and bytes_per_slice directly from an N-D TensorSpan.
+// Convenience overload deriving total and bytes_per_slice directly from an N-D HostView.
 template <typename T, std::size_t Rank>
-[[nodiscard]] constexpr std::uint32_t compute_strip(TensorSpan<T, Rank> tensor,
+[[nodiscard]] constexpr std::uint32_t compute_strip(HostView<T, Rank> view,
                                                     std::size_t vram_budget,
                                                     std::uint32_t align = 1u) noexcept {
-    return compute_strip(tensor.outer(), tensor.slice_bytes(), vram_budget, align);
+    return compute_strip(view.outer(), view.slice_bytes(), vram_budget, align);
 }
 
 // Streams Dim-0 slices of host_in in strip chunks through in_gpu -> compute(beg, len) -> out_gpu -> host_out.
 template <typename TIn, std::size_t RankIn, typename TOut, std::size_t RankOut, typename ComputeFn>
-[[nodiscard]] bool stream(TensorSpan<const TIn, RankIn> host_in,
-                          TensorSpan<TOut, RankOut> host_out,
+[[nodiscard]] bool stream(HostView<const TIn, RankIn> host_in,
+                          HostView<TOut, RankOut> host_out,
                           std::uint32_t strip,
                           vkrt::BufferSlice in_gpu,
                           vkrt::BufferSlice out_gpu,
@@ -159,7 +156,7 @@ template <typename TIn, std::size_t RankIn, typename TOut, std::size_t RankOut, 
 
 // Upload-only variant of stream() for GPU accumulators (e.g. Grams, histograms) downloaded once at the end.
 template <typename TIn, std::size_t Rank, typename ComputeFn>
-[[nodiscard]] bool stream_in(TensorSpan<const TIn, Rank> host_in,
+[[nodiscard]] bool stream_in(HostView<const TIn, Rank> host_in,
                              std::uint32_t strip,
                              vkrt::BufferSlice in_gpu,
                              ComputeFn&& compute) noexcept {
@@ -191,7 +188,7 @@ struct Tile2D {
 // Uploads a 2D submatrix tile to gpu (zero-copy when full width, otherwise packs via scratch).
 template <typename T>
     requires std::is_trivially_copyable_v<T>
-[[nodiscard]] bool upload_tile(MatrixSpan<const T> host,
+[[nodiscard]] bool upload_tile(HostView<const T, 2u> host,
                                Tile2D tile,
                                vkrt::BufferSlice gpu,
                                std::vector<T>& scratch) noexcept {
@@ -215,7 +212,7 @@ template <typename T>
 template <typename T>
     requires std::is_trivially_copyable_v<T>
 [[nodiscard]] bool download_tile(vkrt::BufferSlice gpu,
-                                 MatrixSpan<T> host,
+                                 HostView<T, 2u> host,
                                  Tile2D tile,
                                  std::vector<T>& scratch) noexcept {
     assert(tile.row_beg <= host.rows() && tile.rows <= host.rows() - tile.row_beg &&
