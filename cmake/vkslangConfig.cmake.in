@@ -2,7 +2,7 @@
 
 include(CMakeFindDependencyMacro)
 find_dependency(Vulkan REQUIRED)
-if(@VKSLANG_BUILD_STREAM@ AND @VKSLANG_USE_OPENMP@ AND @OpenMP_CXX_FOUND@)
+if(@_VKSLANG_NEEDS_OPENMP@)
     find_dependency(OpenMP)
 endif()
 

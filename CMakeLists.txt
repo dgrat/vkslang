@@ -17,13 +17,28 @@ if(PROJECT_IS_TOP_LEVEL)
     endif()
 endif()
 
+try_compile(VKSLANG_HAS_EXPLICIT_THIS
+    SOURCE_FROM_CONTENT vkslang_check_explicit_this.cpp
+    "struct S { template<typename Self> void f(this Self) {} }; int main() { S{}.f(); }\n"
+    CXX_STANDARD 23
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+)
+if(NOT VKSLANG_HAS_EXPLICIT_THIS)
+    message(FATAL_ERROR
+        "vkslang requires C++23 explicit object parameters (deducing this; GCC 14+ or Clang 18+). "
+        "Detected: ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}.")
+endif()
+
 find_package(Vulkan REQUIRED)
 if(VKSLANG_BUILD_STREAM AND VKSLANG_USE_OPENMP)
     find_package(OpenMP QUIET)
 endif()
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/vkslang.cmake")
-message(STATUS "vkslang build concurrency limit: ${VKSLANG_MAX_BUILD_JOBS} jobs")
+if(PROJECT_IS_TOP_LEVEL)
+    message(STATUS "vkslang shader compile concurrency limit: ${VKSLANG_MAX_BUILD_JOBS} jobs")
+endif()
 
 set(_VKSLANG_WARN_FLAGS "")
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")

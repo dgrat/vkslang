@@ -178,10 +178,10 @@ For a one-off axis, `SPECIALIZE "float=>f32|double=>f64" "8=>t8|16=>t16"` has th
 
 Naming changed in the CMake API: use `NAME` instead of `PREFIX`, `SPECIALIZE` instead of `ARGS`, `add_specialization_set` instead of `add_format`, `COLLECTION_HEADER` instead of `TABLE`, and `<name>.hpp` instead of `<name>_spv.hpp`.
 
-C++ compiler jobs and Slang jobs share one CMake job pool. Set `VKSLANG_MAX_BUILD_JOBS` before loading vkslang to cap both kinds of compile jobs:
+Slang shader compilations run in a dedicated `vkslang_compile` CMake job pool (active with Ninja). Set `VKSLANG_MAX_BUILD_JOBS` before loading vkslang to cap concurrent `slangc` invocations:
 
 ```cmake
-set(VKSLANG_MAX_BUILD_JOBS 8 CACHE STRING "Maximum concurrent build jobs")
+set(VKSLANG_MAX_BUILD_JOBS 8 CACHE STRING "Maximum concurrent Slang compile jobs")
 ```
 
 ## Requirements

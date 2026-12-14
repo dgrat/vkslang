@@ -57,7 +57,7 @@ function(_slang_finalize_target TARGET)
                 -P "${_COMPILE_SCRIPT}"
             DEPENDS ${_HDR_GEN} ${_DEPS} "${_COMPILE_SCRIPT}"
             COMMENT "Compiling Slang shader ${_NAME} (${_EP})"
-            JOB_POOL compile
+            JOB_POOL vkslang_compile
             VERBATIM
         )
         list(APPEND _HEADERS "${_HDR}")
