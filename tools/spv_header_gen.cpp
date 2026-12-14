@@ -1080,13 +1080,13 @@ int main(int argc, char** argv) {
     const std::string_view entry_name = argv[5];
     const std::string_view specialize_csv = (argc >= 7) ? std::string_view{argv[6]} : std::string_view{};
 
-    // Derive snake_case shader name from hdr_path (".../gemm_bf16_spv.hpp" -> "gemm_bf16").
+    // Derive the shader name from the generated header path (".../gemm_bf16.hpp" -> "gemm_bf16").
     std::string_view shader_name = hdr_path;
     if (const std::size_t slash = shader_name.find_last_of("/\\"); slash != std::string_view::npos) {
         shader_name = shader_name.substr(slash + 1u);
     }
-    if (shader_name.ends_with("_spv.hpp")) {
-        shader_name = shader_name.substr(0u, shader_name.size() - 8u);
+    if (shader_name.ends_with(".hpp")) {
+        shader_name = shader_name.substr(0u, shader_name.size() - 4u);
     }
 
     std::vector<std::uint32_t> words{};

@@ -41,11 +41,11 @@ Short snippets covering every item in the legend above (for complete programs, s
 
 ### 1. Device & Generated Kernel (`ComputeDevice`, `DeviceKind`, `Kernel`, `KernelSpec`, `Grid`, `DispatchOpts`, `vkrt::eval`, `HostIO`)
 
-At build time, `spv_header_gen` creates `<build>/generated_shaders/<lib>/<kernel>_spv.hpp` containing your C++ parameter structs and `k<Kernel>` (a `Kernel` / `KernelSpec`). For simple one-off calls, `vkrt::eval` + `HostIO` handles all uploads and downloads for you:
+At build time, `spv_header_gen` creates `<build>/generated_shaders/<lib>/<kernel>.hpp` containing your C++ parameter structs and `k<Kernel>` (a `Kernel` / `KernelSpec`). For simple one-off calls, `vkrt::eval` + `HostIO` handles all uploads and downloads for you:
 
 ```cpp
 #include <vkrt/vkrt.hpp>
-#include "demo_axpby_spv.hpp" // Gives you DemoAxpbyIn_t, DemoAxpbyOut_t, DemoAxpbyArgs, kDemoAxpby
+#include "demo_axpby.hpp" // Gives you DemoAxpbyIn_t, DemoAxpbyOut_t, DemoAxpbyArgs, kDemoAxpby
 
 vkrt::ComputeDevice dev = vkrt::ComputeDevice::create();
 if (dev.kind() == vkrt::DeviceKind::Discrete) { /* dedicated GPU */ }

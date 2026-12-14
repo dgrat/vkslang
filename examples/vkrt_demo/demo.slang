@@ -5,7 +5,7 @@
 //
 // Why this setup:
 //   At build time, CMake compiles this file to SPIR-V and runs `spv_header_gen`
-//   to generate "demo_axpby_spv.hpp" with matching C++ structs (`DemoAxpbyIn`,
+//   to generate "demo_axpby.hpp" with matching C++ structs (`DemoAxpbyIn`,
 //   `DemoAxpbyOut`) and `kDemoAxpby`. This removes manual Vulkan bindings.
 // =============================================================================
 

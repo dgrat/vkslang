@@ -12,12 +12,12 @@
 //                   populating `DemoAxpbyArgs` fields dynamically.
 // =============================================================================
 
-#include <vkrt/vkrt.hpp>      // Runtime API (no Vulkan headers needed)
-#include "demo_axpby_spv.hpp" // Auto-generated at build time from demo.slang
+#include <vkrt/vkrt.hpp>    // Runtime API (no Vulkan headers needed)
+#include "demo_axpby.hpp" // Auto-generated at build time from demo.slang
 
 // Generated header location:
-//   <build_dir>/generated_shaders/vkrt_demo_shaders/demo_axpby_spv.hpp
-//   (pattern: <build_dir>/generated_shaders/<slang_lib>/<kernel>_spv.hpp)
+//   <build_dir>/generated_shaders/vkrt_demo_shaders/demo_axpby.hpp
+//   (pattern: <build_dir>/generated_shaders/<slang_lib>/<kernel>.hpp)
 //
 // Generated C++ types from `demo.slang`:
 //   using DemoAxpbyIn_t  = vkrt::slang::DemoAxpbyIn;  // { FloatPtr a; FloatPtr b; Float2 alpha_beta; }

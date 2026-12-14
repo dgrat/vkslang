@@ -33,7 +33,7 @@ void demo_axpby(uint3 group_id : SV_GroupID, uint local_id : SV_GroupIndex,
 
 ```cpp
 #include <vkrt/vkrt.hpp>
-#include "demo_axpby_spv.hpp" // Generated from demo.slang (DemoAxpbyArgs, kDemoAxpby, ...)
+#include "demo_axpby.hpp" // Generated from demo.slang (DemoAxpbyArgs, kDemoAxpby, ...)
 
 vkrt::ComputeDevice dev = vkrt::ComputeDevice::create();
 const vkrt::Grid grid = kDemoAxpby.grid_linear_2d(count); // Enough thread groups for `count` items
@@ -90,11 +90,103 @@ for (vkstream::UnitId id : access_order) {
 | :--- | :--- | :--- | :--- |
 | `vkslang::vkrt` | `<vkrt/*.hpp>` | Vulkan 1.3 compute runtime (`ComputeDevice`, `Buffer<T>`, `ScratchArena`, `Batch`, `eval`) behind a strict Vulkan header firewall | [docs/vkrt.md](docs/vkrt.md) |
 | `vkslang::vkstream` | `<vkstream/*.hpp>` | Pipelined DMA (`DmaPipe`), slabbed VRAM cache (`StreamCache`, `HostStagingPool`, `SlotGuard`), and tensor tiling (`tiled.hpp`) | [docs/vkstream.md](docs/vkstream.md) |
-| `vkslang::spv_header_gen` + CMake | `cmake/slang.cmake`, `cmake/build_slots.cmake` | Declarative Slang builds (`add_slang_library`, `add_format`, `add_kernel`), SPIR-V reflection into C++23 headers, and RAM aware build job limits | [examples/vkrt_demo](examples/vkrt_demo) |
+| `vkslang::spv_header_gen` + CMake | `cmake/vkslang.cmake` | Public CMake entry point for declarative Slang builds (`add_slang_library`, `add_specialization_set`, `add_kernel`), SPIR-V reflection, and a shared C++/Slang job limit | [examples/vkrt_demo](examples/vkrt_demo) |
+
+## CMake Shader Builds
+
+Use `find_package(vkslang REQUIRED)` for installed packages. For source-tree builds, `add_subdirectory` loads the same public CMake API through `cmake/vkslang.cmake`. Internal CMake files are implementation details.
+
+`add_slang_library` registers Slang source files and creates an interface target. Link that target to an app to add the generated-header directory and build dependencies.
+
+```cmake
+add_slang_library(my_shaders
+    ROOT "${CMAKE_CURRENT_SOURCE_DIR}/shaders"
+    SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/shaders/demo.slang"
+)
+add_kernel(my_shaders demo_axpby)
+
+target_link_libraries(my_app PRIVATE vkslang::vkrt my_shaders)
+```
+
+This creates `<build>/generated_shaders/my_shaders/demo_axpby.spv` and `demo_axpby.hpp`. The app can include `demo_axpby.hpp` and use its generated C++ types and kernel object.
+
+The full `add_kernel` form is:
+
+```cmake
+add_kernel(<target> <entry>
+    [NAME <output_name>]
+    [SPECIALIZE <axis_or_items...>]
+    [COLLECTION_HEADER <filename.hpp>]
+)
+```
+
+* `NAME` sets the full output base name. It defaults to the Slang entry-point name.
+* `SPECIALIZE` sets generic parameter axes. Slang accepts type and compile-time value arguments. Each argument token is one axis; use a specialization set or `value|value` for alternatives within one axis.
+* A template kernel must provide one `SPECIALIZE` axis for each generic parameter. CMake reports a configuration error when `SPECIALIZE` is missing or incomplete.
+* A plain value becomes the output-name suffix. Use `value=>suffix` when the Slang value and file suffix should differ. For example, `SPECIALIZE "2=>2x2" "float=>f32"` generates `foo_2x2_f32.hpp` for `NAME foo`.
+* `add_specialization_set` defines a reusable, named list for one specialization axis. Reference it from `SPECIALIZE` with `@name`.
+* `COLLECTION_HEADER` creates the named header and collects the generated variants. It is optional. Multiple `add_kernel` calls can add variants to the same collection header.
+
+```cmake
+add_specialization_set(my_shaders
+    NAME scalar_types
+    VALUES
+        "float=>flt"
+        "double=>dbl"
+)
+add_kernel(my_shaders axpby
+    NAME axpby_scalar
+    SPECIALIZE @scalar_types
+    COLLECTION_HEADER axpby_variants.hpp
+)
+```
+
+The example generates `axpby_scalar_flt.hpp`, `axpby_scalar_dbl.hpp`, and `axpby_variants.hpp`. The collection header contains `kAxpbyVariants`. Runtime options, such as subgroup pinning, stay in C++ and are not part of the build API.
+
+For multiple generic parameters, pass one axis per `SPECIALIZE` item. The axis order must match the Slang generic parameter order. For example, given `void gemm<T, let Tile>()`:
+
+```cmake
+add_specialization_set(my_shaders
+    NAME matrix_types
+    VALUES
+        "float=>f32"
+        "double=>f64"
+)
+add_specialization_set(my_shaders
+    NAME tile_sizes
+    VALUES
+        "8=>t8"
+        "16=>t16"
+)
+add_kernel(my_shaders gemm
+    NAME gemm
+    SPECIALIZE @matrix_types @tile_sizes
+    COLLECTION_HEADER gemm_variants.hpp
+)
+```
+
+This creates the Cartesian product:
+
+```text
+gemm_f32_t8.hpp
+gemm_f32_t16.hpp
+gemm_f64_t8.hpp
+gemm_f64_t16.hpp
+```
+
+For a one-off axis, `SPECIALIZE "float=>f32|double=>f64" "8=>t8|16=>t16"` has the same meaning. `|` separates alternatives inside one generic parameter; separate arguments represent different generic parameters.
+
+Naming changed in the CMake API: use `NAME` instead of `PREFIX`, `SPECIALIZE` instead of `ARGS`, `add_specialization_set` instead of `add_format`, `COLLECTION_HEADER` instead of `TABLE`, and `<name>.hpp` instead of `<name>_spv.hpp`.
+
+C++ compiler jobs and Slang jobs share one CMake job pool. Set `VKSLANG_MAX_BUILD_JOBS` before loading vkslang to cap both kinds of compile jobs:
+
+```cmake
+set(VKSLANG_MAX_BUILD_JOBS 8 CACHE STRING "Maximum concurrent build jobs")
+```
 
 ## Requirements
 
-* C++23 compiler (GCC 13+ or Clang 17+) and CMake 3.26 or newer
+* C++23 compiler (GCC 14+ or Clang 18+) and CMake 3.26 or newer
 * Vulkan 1.3 SDK (`Vulkan::Vulkan`)
 * `slangc` (Shader Slang) plus optional `spirv-opt` and `spirv-val`
 * Optional: OpenMP (speeds up `vkstream::DmaPipe` host copies)
@@ -102,9 +194,10 @@ for (vkstream::UnitId id : access_order) {
 ## Build and Run Demos
 
 ```bash
-cmake -B build && cmake --build build -j8
-./build/vkrt_demo
-./build/vkstream_demo
+cmake -B build -DCMAKE_CXX_COMPILER=clang++-18
+cmake --build build -j8
+./build/examples/vkrt_demo
+./build/examples/vkstream_demo
 ```
 
 See [examples/vkrt_demo/demo.cpp](examples/vkrt_demo/demo.cpp) and [examples/vkstream_demo/demo.cpp](examples/vkstream_demo/demo.cpp) for full walkthroughs.
@@ -114,10 +207,8 @@ See [examples/vkrt_demo/demo.cpp](examples/vkrt_demo/demo.cpp) and [examples/vks
 ### Git Submodule (`add_subdirectory`)
 
 ```cmake
+set(VKSLANG_MAX_BUILD_JOBS 8 CACHE STRING "Maximum concurrent build jobs")
 add_subdirectory(third_party/vkslang)
-list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/third_party/vkslang/cmake")
-include(build_slots)
-include(slang)
 
 add_slang_library(my_shaders ROOT "${CMAKE_CURRENT_SOURCE_DIR}/shaders")
 add_kernel(my_shaders my_entry)
@@ -132,8 +223,12 @@ cmake --install build --prefix /usr/local
 ```
 
 ```cmake
-find_package(vkslang REQUIRED) # provides vkslang::vkrt, vkslang::vkstream, vkslang::spv_header_gen, and Slang CMake helpers
-target_link_libraries(my_app PRIVATE vkslang::vkrt vkslang::vkstream)
+find_package(vkslang REQUIRED)
+
+add_slang_library(my_shaders ROOT "${CMAKE_CURRENT_SOURCE_DIR}/shaders")
+add_kernel(my_shaders my_entry)
+
+target_link_libraries(my_app PRIVATE vkslang::vkrt vkslang::vkstream my_shaders)
 ```
 
 ## License
