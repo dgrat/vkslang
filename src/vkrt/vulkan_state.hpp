@@ -3,7 +3,7 @@
 #define VULKAN_HPP_NO_CONSTRUCTORS 1
 #include <vulkan/vulkan_raii.hpp>
 
-#include <vkrt/arena.hpp>
+#include <vkrt/device.hpp>
 
 #include <array>
 #include <atomic>
@@ -45,9 +45,9 @@ struct DeviceImpl {
     static constexpr std::size_t kKernelLutSize = 512;
 
     std::string device_name;
-    std::uint8_t kind = 0; // Mirrors DeviceKind
-    bool discrete_gpu = false;
+    DeviceKind kind = DeviceKind::Other;
     bool has_mem_budget = false;
+    [[nodiscard]] bool is_discrete() const noexcept { return kind == DeviceKind::Discrete; }
     bool has_coopmat = false;
     bool has_coopmat_fp32 = false;
     std::uint32_t subgroup_size = 32u;
@@ -89,6 +89,9 @@ struct DeviceImpl {
     ScratchArena default_arena{};
 
     std::vector<PipelineSlot> pipelines{};
+    vk::raii::PipelineCache pipeline_cache{nullptr};
+    std::string cache_path{};
+    bool pipelines_dirty = false;
     std::array<const std::uint32_t*, kKernelLutSize> lut_keys{};
     std::array<std::uint32_t, kKernelLutSize> lut_slots{};
     std::unique_ptr<Profiler> profiler{};

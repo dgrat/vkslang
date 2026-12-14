@@ -52,7 +52,7 @@ inline constexpr std::size_t kMinStagingBytes = 4ULL << 20;
     if (dev.sync_staging_bytes >= min_bytes && dev.sync_staging.mapped_ptr != nullptr) return true;
     const std::size_t alloc_len = std::max(min_bytes, kMinStagingBytes);
     const vk::MemoryPropertyFlags avoid =
-        dev.discrete_gpu ? vk::MemoryPropertyFlagBits::eDeviceLocal : vk::MemoryPropertyFlags{};
+        dev.is_discrete() ? vk::MemoryPropertyFlagBits::eDeviceLocal : vk::MemoryPropertyFlags{};
     BufferImpl fresh{};
     if (!allocate_raw_buffer(
             dev, alloc_len,
@@ -232,25 +232,5 @@ RawBuffer::RawBuffer(std::unique_ptr<BufferImpl> impl, std::uint64_t device_addr
     : _impl(impl.release()),
       _addr(device_addr),
       _bytes(byte_len) {}
-
-// Returns the persistent CPU mapping for host-visible buffers (nullptr for VRAM-only allocations).
-std::byte* RawBuffer::mapped_bytes() noexcept {
-    return _impl ? static_cast<std::byte*>(_impl->mapped_ptr) : nullptr;
-}
-
-// Returns the read-only CPU mapping for host-visible buffers (nullptr for VRAM-only allocations).
-const std::byte* RawBuffer::mapped_bytes() const noexcept {
-    return _impl ? static_cast<const std::byte*>(_impl->mapped_ptr) : nullptr;
-}
-
-// Returns true when this buffer is backed by HOST_COHERENT memory.
-bool RawBuffer::is_coherent() const noexcept {
-    return _impl && _impl->is_coherent;
-}
-
-// Returns true when this buffer is backed by HOST_CACHED memory.
-bool RawBuffer::is_cached() const noexcept {
-    return _impl && _impl->is_cached;
-}
 
 } // namespace vkrt

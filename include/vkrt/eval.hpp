@@ -3,44 +3,37 @@
 #include <vkrt/arena.hpp>
 #include <vkrt/device.hpp>
 #include <vkrt/kernel.hpp>
-#include <vkrt/slang_abi.hpp>
 
 #include <array>
 #include <concepts>
 #include <cstddef>
-#include <cstdint>
 #include <ranges>
 #include <span>
 #include <type_traits>
 
 namespace vkrt {
 
-// Uploads a host span into a temporary ArenaView inside scope.
-template <typename T>
-    requires std::is_trivially_copyable_v<T>
-[[nodiscard]] ArenaView<T> stage_in(ScratchArena& arena, ArenaScope& scope, std::span<const T> host_data) noexcept {
-    ArenaView<T> view = scope.alloc<T>(host_data.size());
-    if (view.empty()) return {};
-    if (!arena.slab().upload(std::as_bytes(host_data), view.slice().offset)) return {};
-    return view;
-}
-
 // Scoped host-to-GPU I/O stager supporting structured (In, Out) kernel launches inside vkrt::eval.
 class HostIO final {
 public:
-    HostIO(ScratchArena& arena, ArenaScope& scope) noexcept : _arena(arena), _scope(scope) {}
+    HostIO(ComputeDevice& dev, ArenaScope& scope) noexcept : _dev(dev), _scope(scope) {}
 
     HostIO(const HostIO&) = delete;
     HostIO& operator=(const HostIO&) = delete;
 
-    // Uploads a contiguous host range into the scratch arena (converts to DevicePtr<T>, Span<T>, BufferSlice).
+    // Uploads a contiguous host range into the scratch arena (converts to DevicePtr<T>, DeviceView<T>, BufferSlice).
     template <std::ranges::contiguous_range R>
         requires std::is_trivially_copyable_v<std::ranges::range_value_t<R>>
     [[nodiscard]] auto in(const R& host_data) noexcept -> ArenaView<std::remove_cv_t<std::ranges::range_value_t<R>>> {
         using Elem = std::remove_cv_t<std::ranges::range_value_t<R>>;
         const std::span<const Elem> span_in{host_data};
-        const ArenaView<Elem> view = stage_in<Elem>(_arena, _scope, span_in);
-        if (view.empty() && !span_in.empty()) _ok = false;
+        const bool was_batching = _dev.is_batching();
+        ArenaView<Elem> view = _scope.alloc<Elem>(span_in.size());
+        if ((view.empty() && !span_in.empty()) || !view.slice().upload(span_in)) {
+            _ok = false;
+            return {};
+        }
+        if (was_batching) _dev.begin_batch();
         return view;
     }
 
@@ -56,7 +49,7 @@ public:
             _ok = false;
             return {};
         }
-        _downloads[_download_count++] = {std::as_writable_bytes(span_out), view.slice().offset};
+        _downloads[_download_count++] = {std::as_writable_bytes(span_out), view.slice()};
         return view;
     }
 
@@ -64,7 +57,7 @@ public:
     [[nodiscard]] bool finish_downloads() const noexcept {
         if (!_ok) return false;
         for (std::size_t idx = 0; idx < _download_count; ++idx) {
-            if (!_arena.slab().download(_downloads[idx].host_dst, _downloads[idx].arena_offset)) return false;
+            if (!_downloads[idx].src_slice.download(_downloads[idx].host_dst)) return false;
         }
         return true;
     }
@@ -76,10 +69,10 @@ private:
 
     struct PendingDownload {
         std::span<std::byte> host_dst{};
-        std::size_t arena_offset = 0;
+        BufferSlice src_slice{};
     };
 
-    ScratchArena& _arena;
+    ComputeDevice& _dev;
     ArenaScope& _scope;
     std::array<PendingDownload, kMaxStagedOutputs> _downloads{};
     std::size_t _download_count = 0;
@@ -92,7 +85,7 @@ template <typename Fn>
 [[nodiscard]] bool eval(ComputeDevice& dev, ScratchArena& arena, Fn&& fn) noexcept {
     if (!dev || arena.empty()) return false;
     ArenaScope scope = arena.scope();
-    HostIO io{arena, scope};
+    HostIO io{dev, scope};
     {
         Batch batch = dev.batch();
         fn(io);

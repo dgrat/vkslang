@@ -7,7 +7,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <future>
+#include <memory>
 #include <span>
 #include <utility>
 #include <vector>
@@ -275,7 +275,14 @@ private:
     std::uint64_t _misses = 0u;
     std::uint64_t _bytes_streamed = 0u;
 
-    std::future<bool> _job{};
+    struct PrefetchWorker;
+    struct WorkerDeleter {
+        void operator()(PrefetchWorker* ptr) const noexcept;
+    };
+    std::unique_ptr<PrefetchWorker, WorkerDeleter> _worker{};
+    bool _job_active = false;
+    bool _job_async = false;
+    bool _sync_ok = true;
     std::array<UnitId, kMaxPrefetchBatch> _job_units{};
     std::array<std::uint32_t, kMaxPrefetchBatch> _job_slots{};
 };

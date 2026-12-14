@@ -5,6 +5,10 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -129,6 +133,85 @@ void finish_recording(DeviceImpl& dev, bool single_shot, DispatchOpts opts) noex
     (void)submit_compute_and_wait(dev);
 }
 
+// Resolves the on-disk Vulkan pipeline cache path for a physical device (empty if no cache dir exists).
+[[nodiscard]] std::string resolve_cache_path(const vk::PhysicalDeviceProperties& props) noexcept {
+    try {
+        std::filesystem::path dir{};
+        if (const char* xdg = std::getenv("XDG_CACHE_HOME"); xdg && *xdg) {
+            dir = xdg;
+        } else if (const char* local = std::getenv("LOCALAPPDATA"); local && *local) {
+            dir = local;
+        } else if (const char* home = std::getenv("HOME"); home && *home) {
+            dir = std::filesystem::path{home} / ".cache";
+        } else {
+            return {};
+        }
+        dir /= "vkrt";
+        const std::string fname = "pcache_" + std::to_string(props.vendorID) + "_" +
+                                  std::to_string(props.deviceID) + ".bin";
+        return (dir / fname).string();
+    } catch (...) {
+        return {};
+    }
+}
+
+// Loads a Vulkan pipeline cache from disk, falling back to an empty in-memory cache on any error.
+[[nodiscard]] vk::raii::PipelineCache load_pipeline_cache(const vk::raii::Device& dev,
+                                                          const std::string& path) noexcept {
+    try {
+        std::vector<std::uint8_t> blob{};
+        if (!path.empty()) {
+            if (std::FILE* fp = std::fopen(path.c_str(), "rb")) {
+                if (std::fseek(fp, 0, SEEK_END) == 0) {
+                    const long len = std::ftell(fp);
+                    if (len > 0 && static_cast<std::size_t>(len) <= (64ULL << 20) &&
+                        std::fseek(fp, 0, SEEK_SET) == 0) {
+                        blob.resize(static_cast<std::size_t>(len));
+                        if (std::fread(blob.data(), 1, blob.size(), fp) != blob.size()) blob.clear();
+                    }
+                }
+                std::fclose(fp);
+            }
+        }
+        if (!blob.empty()) {
+            try {
+                return vk::raii::PipelineCache{dev, vk::PipelineCacheCreateInfo{
+                    .initialDataSize = blob.size(),
+                    .pInitialData = blob.data(),
+                }};
+            } catch (...) {
+            }
+        }
+        return vk::raii::PipelineCache{dev, vk::PipelineCacheCreateInfo{}};
+    } catch (...) {
+        return vk::raii::PipelineCache{nullptr};
+    }
+}
+
+// Atomically persists the Vulkan pipeline cache to disk when new pipelines were compiled in this session.
+void save_pipeline_cache(DeviceImpl& dev) noexcept {
+    if (!dev.pipelines_dirty || dev.cache_path.empty() || *dev.pipeline_cache == vk::PipelineCache{}) return;
+    try {
+        const std::vector<std::uint8_t> data = dev.pipeline_cache.getData();
+        if (data.empty()) return;
+        std::error_code ec{};
+        const std::filesystem::path target{dev.cache_path};
+        std::filesystem::create_directories(target.parent_path(), ec);
+        std::filesystem::path tmp = target;
+        tmp += "." + std::to_string(reinterpret_cast<std::uintptr_t>(&dev)) + ".tmp";
+        if (std::FILE* fp = std::fopen(tmp.string().c_str(), "wb")) {
+            const bool ok = std::fwrite(data.data(), 1, data.size(), fp) == data.size();
+            std::fclose(fp);
+            if (ok) {
+                std::filesystem::rename(tmp, target, ec);
+                if (!ec) return;
+            }
+        }
+        std::filesystem::remove(tmp, ec);
+    } catch (...) {
+    }
+}
+
 // Compiles a registered PipelineSlot lazily on first dispatch.
 [[nodiscard]] const PipelineSlot* ensure_pipeline(DeviceImpl& dev, std::uint32_t slot_idx) noexcept {
     if (slot_idx >= dev.pipelines.size()) return nullptr;
@@ -162,7 +245,10 @@ void finish_recording(DeviceImpl& dev, bool single_shot, DispatchOpts opts) noex
             },
             .layout = *slot.layout,
         };
-        slot.pipeline = vk::raii::Pipeline{dev.device, nullptr, pipe_info};
+        const vk::raii::PipelineCache* cache_ptr =
+            (*dev.pipeline_cache != vk::PipelineCache{}) ? &dev.pipeline_cache : nullptr;
+        slot.pipeline = vk::raii::Pipeline{dev.device, cache_ptr, pipe_info};
+        dev.pipelines_dirty = true;
         return &slot;
     } catch (...) {
         slot.compile_failed = true;
@@ -317,9 +403,7 @@ void submit_transfer_batch(DeviceImpl& dev, std::span<const TransferCopy> copies
         auto impl = std::make_unique<DeviceImpl>();
         impl->phys_device = phys;
         impl->device_name = props.deviceName.data();
-        const DeviceKind dev_kind = to_device_kind(props.deviceType);
-        impl->kind = static_cast<std::uint8_t>(dev_kind);
-        impl->discrete_gpu = (dev_kind == DeviceKind::Discrete);
+        impl->kind = to_device_kind(props.deviceType);
         impl->subgroup_size = supports_sg(32u) ? 32u : 64u;
         impl->max_shared_mem = props.limits.maxComputeSharedMemorySize;
         impl->mem_props = phys.getMemoryProperties();
@@ -473,6 +557,8 @@ void submit_transfer_batch(DeviceImpl& dev, std::span<const TransferCopy> copies
         impl->compute_timeline = vk::raii::Semaphore{impl->device, sem_info};
         impl->transfer_timeline = vk::raii::Semaphore{impl->device, sem_info};
         impl->chunk_timeline = vk::raii::Semaphore{impl->device, sem_info};
+        impl->cache_path = resolve_cache_path(props);
+        impl->pipeline_cache = load_pipeline_cache(impl->device, impl->cache_path);
         impl->profiler = Profiler::create(*impl);
         return impl;
     } catch (...) {
@@ -525,6 +611,7 @@ void dispatch_raw(ComputeDevice& dev, std::uint32_t slot, const ScalarPush& push
 void ComputeDevice::DeviceDeleter::operator()(DeviceImpl* ptr) const noexcept {
     if (ptr == nullptr) return;
     try { ptr->device.waitIdle(); } catch (...) {}
+    save_pipeline_cache(*ptr);
     ptr->default_arena = {};
     ptr->profiler.reset();
     delete ptr;
@@ -592,7 +679,7 @@ std::string_view ComputeDevice::name() const noexcept {
 
 // Returns the hardware classification of this device.
 DeviceKind ComputeDevice::kind() const noexcept {
-    return _impl ? static_cast<DeviceKind>(_impl->kind) : DeviceKind::Other;
+    return _impl ? _impl->kind : DeviceKind::Other;
 }
 
 // Returns the pinned compute subgroup size (32 or 64).
@@ -644,7 +731,7 @@ RawBuffer ComputeDevice::alloc_raw_device(std::size_t byte_len, bool indirect) n
                                  vk::BufferUsageFlagBits::eTransferDst |
                                  vk::BufferUsageFlagBits::eTransferSrc;
     if (indirect) usage |= vk::BufferUsageFlagBits::eIndirectBuffer;
-    const vk::MemoryPropertyFlags pref = (!_impl->discrete_gpu)
+    const vk::MemoryPropertyFlags pref = (!_impl->is_discrete())
         ? (vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent)
         : vk::MemoryPropertyFlags{};
     if (!allocate_raw_buffer(*_impl, byte_len, usage, vk::MemoryPropertyFlagBits::eDeviceLocal, pref, true, *raw, &bda)) {
@@ -664,7 +751,7 @@ RawBuffer ComputeDevice::alloc_raw_host(std::size_t byte_len) noexcept {
     const vk::MemoryPropertyFlags req =
         vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent;
     const vk::MemoryPropertyFlags avoid =
-        _impl->discrete_gpu ? vk::MemoryPropertyFlagBits::eDeviceLocal : vk::MemoryPropertyFlags{};
+        _impl->is_discrete() ? vk::MemoryPropertyFlagBits::eDeviceLocal : vk::MemoryPropertyFlags{};
     if (!allocate_raw_buffer(*_impl, byte_len, usage, req, vk::MemoryPropertyFlagBits::eHostCached, true, *raw, &bda, avoid)) {
         return {};
     }

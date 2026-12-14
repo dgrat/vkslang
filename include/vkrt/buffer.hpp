@@ -224,11 +224,6 @@ public:
     [[nodiscard]] bool empty() const noexcept { return _bytes == 0 || !_impl; }
     // Exposes the opaque backend handle for internal copy/fill/indirect ops without friend declarations.
     [[nodiscard]] const BufferImpl* impl() const noexcept { return _impl.get(); }
-    // Returns the persistent CPU mapping for host-visible buffers (nullptr for VRAM-only allocations).
-    [[nodiscard]] std::byte* mapped_bytes() noexcept;
-    [[nodiscard]] const std::byte* mapped_bytes() const noexcept;
-    [[nodiscard]] bool is_coherent() const noexcept;
-    [[nodiscard]] bool is_cached() const noexcept;
 
     // Returns a non-owning sub-slice of this buffer (length == 0 selects the remainder).
     [[nodiscard]] BufferSlice slice(std::size_t byte_offset = 0, std::size_t byte_len = 0) const noexcept {
@@ -239,35 +234,28 @@ public:
         return BufferSlice{_impl.get(), byte_offset, len, _addr + byte_offset};
     }
 
+    [[nodiscard]] std::byte* mapped_bytes() noexcept { return slice().mapped_bytes(); }
+    [[nodiscard]] const std::byte* mapped_bytes() const noexcept { return slice().mapped_bytes(); }
+    [[nodiscard]] bool is_coherent() const noexcept { return slice().is_coherent(); }
+    [[nodiscard]] bool is_cached() const noexcept { return slice().is_cached(); }
+
     // Implicitly views an lvalue RawBuffer as a full-range BufferSlice (rvalues deleted to prevent dangling).
     operator BufferSlice() const & noexcept { return slice(); }
     operator BufferSlice() const && = delete;
 
-    // Copies host bytes into this buffer synchronously.
-    [[nodiscard]] bool upload(std::span<const std::byte> src, std::size_t dst_offset = 0) noexcept {
-        return slice().upload(src, dst_offset);
-    }
-
     // Copies any contiguous range of trivially-copyable elements into this buffer synchronously.
     template <std::ranges::contiguous_range R>
-        requires (!std::same_as<std::remove_cv_t<std::ranges::range_value_t<R>>, std::byte> &&
-                  std::is_trivially_copyable_v<std::ranges::range_value_t<R>>)
+        requires std::is_trivially_copyable_v<std::ranges::range_value_t<R>>
     [[nodiscard]] bool upload(const R& src, std::size_t dst_offset = 0) noexcept {
-        return slice().upload(src, dst_offset);
-    }
-
-    // Copies bytes from this buffer back into a host span synchronously.
-    [[nodiscard]] bool download(std::span<std::byte> dst, std::size_t src_offset = 0) const noexcept {
-        return slice().download(dst, src_offset);
+        return slice().upload(std::as_bytes(std::span{src}), dst_offset);
     }
 
     // Copies elements from this buffer back into any mutable contiguous range synchronously.
     template <std::ranges::contiguous_range R>
-        requires (!std::same_as<std::remove_cv_t<std::ranges::range_value_t<R>>, std::byte> &&
-                  !std::is_const_v<std::remove_reference_t<std::ranges::range_reference_t<R>>> &&
+        requires (!std::is_const_v<std::remove_reference_t<std::ranges::range_reference_t<R>>> &&
                   std::is_trivially_copyable_v<std::ranges::range_value_t<R>>)
     [[nodiscard]] bool download(R&& dst, std::size_t src_offset = 0) const noexcept {
-        return slice().download(std::forward<R>(dst), src_offset);
+        return slice().download(std::as_writable_bytes(std::span{dst}), src_offset);
     }
 
 private:

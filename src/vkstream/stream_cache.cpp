@@ -2,10 +2,85 @@
 
 #include <algorithm>
 #include <cassert>
+#include <condition_variable>
 #include <cstdio>
 #include <exception>
+#include <mutex>
+#include <thread>
 
 namespace vkstream {
+
+struct StreamCache::PrefetchWorker {
+    struct Task {
+        std::span<const std::byte> blob{};
+        vkrt::BufferSlice dst{};
+        std::uint64_t first_step = 0u;
+        std::uint64_t final_step = 0u;
+        std::uint64_t wait_compute = 0u;
+    };
+
+    DmaPipe& pipe;
+    std::mutex mtx{};
+    std::condition_variable cv{};
+    std::array<Task, kMaxPrefetchBatch> tasks{};
+    std::size_t count = 0u;
+    bool busy = false;
+    bool result_ok = true;
+    bool stop = false;
+    std::jthread thread{};
+
+    explicit PrefetchWorker(DmaPipe& p) : pipe(p), thread([this] { run_loop(); }) {}
+
+    ~PrefetchWorker() noexcept {
+        {
+            std::lock_guard lk{mtx};
+            stop = true;
+        }
+        cv.notify_all();
+    }
+
+    void submit(std::span<const Task> batch) noexcept {
+        {
+            std::lock_guard lk{mtx};
+            count = batch.size();
+            std::copy_n(batch.data(), count, tasks.data());
+            busy = true;
+        }
+        cv.notify_one();
+    }
+
+    [[nodiscard]] bool wait() noexcept {
+        std::unique_lock lk{mtx};
+        cv.wait(lk, [this] { return !busy; });
+        return result_ok;
+    }
+
+    void run_loop() noexcept {
+        std::unique_lock lk{mtx};
+        for (;;) {
+            cv.wait(lk, [this] { return busy || stop; });
+            if (stop && !busy) return;
+            const std::size_t n = count;
+            lk.unlock();
+
+            bool all_ok = true;
+            for (std::size_t i = 0u; i < n; ++i) {
+                all_ok = pipe.stream_async(tasks[i].blob, tasks[i].dst,
+                                           tasks[i].first_step, tasks[i].final_step,
+                                           tasks[i].wait_compute) && all_ok;
+            }
+
+            lk.lock();
+            result_ok = all_ok;
+            busy = false;
+            cv.notify_all();
+        }
+    }
+};
+
+void StreamCache::WorkerDeleter::operator()(PrefetchWorker* ptr) const noexcept {
+    delete ptr;
+}
 
 // Clears all staged slabs and resets unit lookups.
 void HostStagingPool::clear() noexcept {
@@ -17,6 +92,7 @@ void HostStagingPool::clear() noexcept {
 // Joins any in-flight prefetch worker before releasing VRAM slabs and DMA staging buffers.
 StreamCache::~StreamCache() noexcept {
     join_prefetch();
+    _worker.reset();
 }
 
 // Initializes the cache for unit byte spans and optional pre-staged pinned host pool.
@@ -215,8 +291,10 @@ UnitId StreamCache::pop_next_sched(std::size_t max_bytes) noexcept {
 
 // Joins any in-flight prefetch worker and falls back to synchronous upload on error.
 void StreamCache::join_prefetch() noexcept {
-    if (!_job.valid()) return;
-    const bool ok = _job.get();
+    if (!_job_active) return;
+    const bool ok = _job_async ? _worker->wait() : _sync_ok;
+    _job_active = false;
+    _job_async = false;
     const std::array<UnitId, kMaxPrefetchBatch> units = _job_units;
     const std::array<std::uint32_t, kMaxPrefetchBatch> used_slots = _job_slots;
     _job_units.fill(kInvalidUnit);
@@ -240,7 +318,7 @@ void StreamCache::launch_batch(std::span<const std::pair<std::uint32_t, UnitId>>
                                bool lock_launched) noexcept {
     if (reqs.empty() || _dev == nullptr) return;
     assert(reqs.size() <= kMaxPrefetchBatch && "Prefetch batch exceeds kMaxPrefetchBatch");
-    if (_job.valid()) join_prefetch();
+    if (_job_active) join_prefetch();
 
     // Flush any open compute batch that previously read one of the evicted victim slots without submitting.
     bool flushed_open = false;
@@ -312,14 +390,7 @@ void StreamCache::launch_batch(std::span<const std::pair<std::uint32_t, UnitId>>
     }
     if (host_cnt == 0u) return;
 
-    struct Task {
-        std::span<const std::byte> blob{};
-        std::uint32_t slot_idx = 0u;
-        std::uint64_t first_step = 0u;
-        std::uint64_t final_step = 0u;
-        std::uint64_t wait_compute = 0u;
-    };
-    std::array<Task, kMaxPrefetchBatch> tasks{};
+    std::array<PrefetchWorker::Task, kMaxPrefetchBatch> tasks{};
     bool thread_safe = true;
     _job_units.fill(kInvalidUnit);
     _job_slots.fill(UINT32_MAX);
@@ -339,39 +410,41 @@ void StreamCache::launch_batch(std::span<const std::pair<std::uint32_t, UnitId>>
         if (_cfg.on_will_need != nullptr && !blob.empty()) {
             _cfg.on_will_need(id, blob, _cfg.advise_ctx);
         }
-        tasks[idx] = Task{blob, s, first_step, final_step, _slots[s].busy_step};
+        tasks[idx] = PrefetchWorker::Task{blob, dst_slice, first_step, final_step, _slots[s].busy_step};
         assign_slot(s, id, final_step);
         _job_units[idx] = id;
         _job_slots[idx] = s;
         thread_safe = thread_safe && (_dev->has_dedicated_transfer() || direct_coherent);
     }
 
-    auto run_tasks = [this, tasks, count = host_cnt]() noexcept {
-        bool all_ok = true;
-        for (std::size_t idx = 0u; idx < count; ++idx) {
-            const Slot& sl = _slots[tasks[idx].slot_idx];
-            const vkrt::BufferSlice dst_slice = _vram_slabs[sl.slab_idx].slice(sl.offset, tasks[idx].blob.size());
-            all_ok = _pipe.stream_async(tasks[idx].blob, dst_slice,
-                                        tasks[idx].first_step, tasks[idx].final_step,
-                                        tasks[idx].wait_compute) && all_ok;
-        }
-        return all_ok;
-    };
-
     if (thread_safe) {
-        try {
-            _job = std::async(std::launch::async, run_tasks);
+        if (!_worker) {
+            try {
+                _worker.reset(new PrefetchWorker{_pipe});
+            } catch (const std::exception& ex) {
+                std::fprintf(stderr, "[vkstream] Warning: prefetch worker init failed (%s), running synchronously.\n",
+                             ex.what());
+            } catch (...) {
+                std::fprintf(stderr, "[vkstream] Warning: prefetch worker init failed, running synchronously.\n");
+            }
+        }
+        if (_worker) {
+            _worker->submit(std::span{tasks}.first(host_cnt));
+            _job_active = true;
+            _job_async = true;
             return;
-        } catch (const std::exception& ex) {
-            std::fprintf(stderr, "[vkstream] Warning: prefetch thread launch failed (%s), running synchronously.\n",
-                         ex.what());
-        } catch (...) {
-            std::fprintf(stderr, "[vkstream] Warning: prefetch thread launch failed, running synchronously.\n");
         }
     }
-    std::promise<bool> done;
-    done.set_value(run_tasks());
-    _job = done.get_future();
+
+    bool all_ok = true;
+    for (std::size_t idx = 0u; idx < host_cnt; ++idx) {
+        all_ok = _pipe.stream_async(tasks[idx].blob, tasks[idx].dst,
+                                    tasks[idx].first_step, tasks[idx].final_step,
+                                    tasks[idx].wait_compute) && all_ok;
+    }
+    _sync_ok = all_ok;
+    _job_active = true;
+    _job_async = false;
 }
 
 // Unlocks all slots at step start and prefetches empty scheduled Dedicated (or PingPong) slots.
