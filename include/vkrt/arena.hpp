@@ -36,7 +36,7 @@ public:
 
     // Returns a BufferSlice covering [elem_offset, elem_offset + elem_count) (0 = remainder).
     [[nodiscard]] constexpr BufferSlice slice(std::size_t elem_offset = 0, std::size_t elem_count = 0) const noexcept {
-        return _slice.subslice(elem_offset * sizeof(T), elem_count * sizeof(T));
+        return _slice.slice(elem_offset * sizeof(T), elem_count * sizeof(T));
     }
 
     // Returns a 1D DeviceView<T> covering [elem_offset, elem_offset + elem_count) (0 = remainder).

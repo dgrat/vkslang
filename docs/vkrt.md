@@ -9,26 +9,37 @@ It is **not** a graphics engine — there are no swapchains, render passes, desc
 
 ## Public Types Legend
 
-**Rule of thumb:** start with `vkrt::eval` + `HostIO` for simple calls; switch to `Buffer<T>` + `ScopedBatch` once data stays on the GPU across many launches.
+**Rule of thumb:** start with `vkrt::eval` + `HostIO` for simple calls; switch to `Buffer<T>` + `ScopedBatch` once data stays on the GPU across many launches. All `Host*` types describe CPU RAM; `Device*` types describe GPU VRAM.
+
+### Device (GPU)
 
 | Type / Function | Header | What it is & why you use it |
 | :--- | :--- | :--- |
-| `ComputeDevice` | [device.hpp](../include/vkrt/device.hpp) | Your GPU handle. Opens the best Vulkan 1.3 GPU, allocates memory, launches shaders, and runs copies. |
-| `Buffer<T>`, `RawBuffer` | [buffer.hpp](../include/vkrt/buffer.hpp) | Owns GPU memory (`alloc_device<T>`) or fast-transfer CPU RAM (`alloc_host<T>`). Use `upload()` / `download()` to move data. |
-| `BufferSlice` | [buffer.hpp](../include/vkrt/buffer.hpp) | Lightweight view of part of a buffer (`.slice(offset, count)`). Passed to `copy()`, `fill()`, and `launch_indirect()`. |
+| `ComputeDevice`, `DeviceKind` | [device.hpp](../include/vkrt/device.hpp) | Your GPU handle (`create()`, `kind()` = `Discrete` / `Integrated` / `Cpu`). Allocates memory, launches shaders, and runs copies. |
+| `Buffer<T>`, `RawBuffer` | [buffer.hpp](../include/vkrt/buffer.hpp) | Owns GPU VRAM (`alloc_device<T>`) or fast-transfer CPU RAM (`alloc_host<T>`). `.slice()` uses elements on `Buffer<T>` and bytes on `RawBuffer`. |
+| `BufferSlice` | [buffer.hpp](../include/vkrt/buffer.hpp) | Lightweight byte-level view of part of a buffer (`.slice(byte_off, byte_len)`). Passed to `copy()`, `fill()`, and `launch_indirect()`. |
 | `DevicePtr<T>` | [buffer.hpp](../include/vkrt/buffer.hpp) | Type-safe 64-bit GPU pointer for shader structs (catches wrong element types or raw integers at compile time). |
 | `DeviceView<T, Rank>` | [buffer.hpp](../include/vkrt/buffer.hpp) | GPU pointer + N-D `shape[Rank]` (default `Rank = 1`) matching Slang's `DeviceView<T, Rank>` struct byte-for-byte. |
 | `ScratchArena`, `ArenaScope`, `ArenaView<T>` | [arena.hpp](../include/vkrt/arena.hpp) | One pre-allocated GPU slab that hands out temporary arrays instantly by moving a pointer — no slow per-step Vulkan allocations. |
+| `ArenaLayout`, `SlabLayout` | [arena.hpp](../include/vkrt/arena.hpp), [slang_abi.hpp](../include/vkrt/slang_abi.hpp) | Pre-computes aligned offsets inside a `ScratchArena` (256 B) or raw workspace slab (64 B) so multiple arrays pack cleanly. |
 | `Batch`, `ScopedBatch` | [device.hpp](../include/vkrt/device.hpp) | Bundles multiple launches, copies, and fills into one GPU submission. `ScopedBatch` also resets temporary arena memory at `}`. |
-| `HostIO`, `vkrt::eval` | [eval.hpp](../include/vkrt/eval.hpp) | Easiest entry point: `io.in(vec)` uploads CPU data, `io.out(vec)` reserves GPU output and downloads it when `eval` finishes. |
-| `Grid` | [kernel.hpp](../include/vkrt/kernel.hpp) | How many thread groups `(x, y, z)` to launch; usually computed via `kMyKernel.grid_linear_2d(count)`. |
+| `TransferCopy` | [device.hpp](../include/vkrt/device.hpp) | `{src, dst}` pair of `BufferSlice`s passed to `copy()` or `transfer_async()`. |
+| `Grid`, `DispatchOpts` | [kernel.hpp](../include/vkrt/kernel.hpp) | Launch thread-group counts `(x, y, z)` (`kMyKernel.grid_linear_2d(count)`) and optional barrier/profiler flags. |
 | `Kernel`, `KernelSpec` | [kernel.hpp](../include/vkrt/kernel.hpp) | Auto-generated object (`kMyKernel`) holding the compiled shader, thread-group size, and typed `launch()` (also emits `<Kernel>Args`). |
+| `vkrt::slang` PODs & pointer aliases | [slang_abi.hpp](../include/vkrt/slang_abi.hpp) | `Float2`–`Float4`, `Uint2`–`Uint4`, `Int2`–`Int4`, and `FloatPtr`–`Uvec4Ptr` matching Slang scalar layout. |
+
+### Host (CPU)
+
+| Type / Function | Header | What it is & why you use it |
+| :--- | :--- | :--- |
+| `HostView<T, Rank>` | [buffer.hpp](../include/vkrt/buffer.hpp) | Lightweight N-D view over a flat CPU array (mirrors `DeviceView<T, Rank>`). Used by `vkstream` tiling/streaming helpers. |
+| `HostIO`, `vkrt::eval` | [eval.hpp](../include/vkrt/eval.hpp) | Easiest entry point: `io.in(vec)` uploads CPU data, `io.out(vec)` reserves GPU output and downloads it when `eval` finishes. |
 
 ## Usage Snippets
 
 Short snippets covering every item in the legend above (for complete programs, see [examples/vkrt_demo/demo.cpp](../examples/vkrt_demo/demo.cpp)).
 
-### 1. Device & Generated Kernel (`ComputeDevice`, `Kernel`, `KernelSpec`, `Grid`, `vkrt::eval`, `HostIO`)
+### 1. Device & Generated Kernel (`ComputeDevice`, `DeviceKind`, `Kernel`, `KernelSpec`, `Grid`, `DispatchOpts`, `vkrt::eval`, `HostIO`)
 
 At build time, `spv_header_gen` creates `<build>/generated_shaders/<lib>/<kernel>_spv.hpp` containing your C++ parameter structs and `k<Kernel>` (a `Kernel` / `KernelSpec`). For simple one-off calls, `vkrt::eval` + `HostIO` handles all uploads and downloads for you:
 
@@ -37,29 +48,33 @@ At build time, `spv_header_gen` creates `<build>/generated_shaders/<lib>/<kernel
 #include "demo_axpby_spv.hpp" // Gives you DemoAxpbyIn_t, DemoAxpbyOut_t, DemoAxpbyArgs, kDemoAxpby
 
 vkrt::ComputeDevice dev = vkrt::ComputeDevice::create();
+if (dev.kind() == vkrt::DeviceKind::Discrete) { /* dedicated GPU */ }
 const vkrt::Grid grid = kDemoAxpby.grid_linear_2d(count);
 (void)vkrt::eval(dev, [&](vkrt::HostIO& io) noexcept {
-    kDemoAxpby.launch(dev, grid, {.a = io.in(a), .b = io.in(b), .alpha_beta = {2.5f, -0.75f}}, {.dst = io.out(out)});
+    kDemoAxpby.launch(dev, grid, vkrt::DispatchOpts{.barrier_after = true},
+                      {.a = io.in(a), .b = io.in(b), .alpha_beta = {2.5f, -0.75f}}, {.dst = io.out(out)});
 });
 ```
 
-### 2. Buffers, Pointers & Slang Views (`Buffer<T>`, `RawBuffer`, `BufferSlice`, `DevicePtr<T>`, `DeviceView<T, Rank>`)
+### 2. Buffers, Views & Slang Types (`Buffer<T>`, `RawBuffer`, `BufferSlice`, `DevicePtr<T>`, `DeviceView<T, Rank>`, `HostView<T, Rank>`, `vkrt::slang`)
 
-Buffers own GPU memory; the other types are cheap views you pass around — `BufferSlice` for GPU copy/fill commands, and `DevicePtr<T>` / `DeviceView<T, Rank>` for shader arguments:
+`Buffer<T>` and `RawBuffer` own memory; `BufferSlice` selects sub-ranges (bytes on `RawBuffer`/`BufferSlice`, elements on `Buffer<T>`/`ArenaView<T>`). `DevicePtr<T>`, `DeviceView<T, Rank>`, and `vkrt::slang` PODs go into shader structs, while `HostView<T, Rank>` wraps CPU arrays:
 
 ```cpp
 vkrt::Buffer<float> buf = dev.alloc_device<float>(rows * cols);
 vkrt::RawBuffer raw = dev.alloc_raw_device(1024);            // Untyped byte buffer
 
-vkrt::BufferSlice part   = buf.slice(offset, count);         // Sub-range [offset, offset + count)
+vkrt::BufferSlice part   = buf.slice(offset, count).slice(0, count * sizeof(float));
 vkrt::DevicePtr<float> p = buf;                              // Typed 64-bit GPU pointer
-auto view1d = buf.view();                                    // vkrt::DeviceView<float, 1>
-auto view2d = vkrt::DeviceView<float, 2>::from(buf, rows, cols); // 2D GPU view
+vkrt::slang::Float2 ab   = {2.5f, -0.75f};                   // Matches Slang float2
+auto dev_1d  = buf.view();                                   // DeviceView<float, 1>
+auto dev_2d  = vkrt::DeviceView<float, 2>::from(buf, rows, cols);
+vkrt::HostView<const float, 2> host_2d{cpu_vec.data(), rows, cols};
 ```
 
-### 3. Scratch Memory & Batches (`ScratchArena`, `ArenaScope`, `ArenaView<T>`, `ScopedBatch`, `Batch`)
+### 3. Scratch Memory, Layouts & Batches (`ScratchArena`, `ArenaScope`, `ArenaView<T>`, `ArenaLayout`, `SlabLayout`, `ScopedBatch`, `Batch`)
 
-Allocating new GPU buffers in a loop is slow. Instead, `vkrt` lets you carve instant temporary arrays (`ArenaView<T>`) out of one pre-allocated `ScratchArena` and group commands into a `Batch`. Pick one of these three patterns:
+Allocating new GPU buffers in a loop is slow. Instead, `vkrt` lets you carve instant temporary arrays (`ArenaView<T>`) out of one pre-allocated `ScratchArena` and group commands into a `Batch`. Pick one of these patterns:
 
 **3a. Automatic sync batch (`ScopedBatch`) — best default for loops:**
 Use this when you want temporary GPU memory for one step and it is fine to wait for the GPU at `}`. It submits all commands, waits, and resets the scratch memory safely in the right order.
@@ -111,9 +126,22 @@ vkrt::ScratchArena& arena = dev.default_arena(); // Or your own dev.create_arena
 }
 ```
 
-### 4. GPU-Driven Grid & Async DMA (`launch_indirect`, `alloc_host`, `transfer_async`)
+**3d. Packing multiple arrays (`ArenaLayout`, `SlabLayout`) — when you size one buffer up front:**
+Use `ArenaLayout` to bind several `BufferSlice`s out of a `ScratchArena`, or `SlabLayout` to pack multiple `DeviceView`s into one raw GPU allocation:
 
-Use `launch_indirect` when another kernel wrote `[x, y, z]` into VRAM, and `alloc_host<T>` + `transfer_async` to copy over PCIe in the background (timeline steps must strictly increase):
+```cpp
+vkrt::BufferSlice s0, s1;
+vkrt::ArenaLayout al;
+al.add(s0, bytes0); al.add(s1, bytes1);
+(void)al.bind(arena); // Carves s0, s1 at 256-byte alignment
+
+vkrt::SlabLayout sl{.base_addr = raw.addr()};
+auto mat_a = sl.tensor<float>(rows, cols); // DeviceView<float, 2> inside `raw`
+```
+
+### 4. GPU-Driven Grid & Async DMA (`launch_indirect`, `alloc_host`, `TransferCopy`, `transfer_async`)
+
+Use `launch_indirect` when another kernel wrote `[x, y, z]` into VRAM, and `alloc_host<T>` + `transfer_async` to copy `TransferCopy` pairs over PCIe in the background (timeline steps must strictly increase):
 
 ```cpp
 vkrt::Buffer<std::uint32_t> indirect_grid = dev.alloc_device<std::uint32_t>(3, /*indirect=*/true);

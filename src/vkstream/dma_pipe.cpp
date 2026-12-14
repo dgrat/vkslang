@@ -76,7 +76,7 @@ bool DmaPipe::stream_async(std::span<const std::byte> host_src,
         if (_stage_step[buf_slot] > 0u) _dev->wait_transfer(_stage_step[buf_slot]);
 
         parallel_copy(_stage[buf_slot].mapped_bytes(), host_src.subspan(off, chunk_len));
-        const vkrt::TransferCopy cp{_stage[buf_slot].slice(0u, chunk_len), dst.subslice(off, chunk_len)};
+        const vkrt::TransferCopy cp{_stage[buf_slot].slice(0u, chunk_len), dst.slice(off, chunk_len)};
         if (!_dev->transfer_async(std::span<const vkrt::TransferCopy>{&cp, 1u}, cur_step, wait_compute_step)) {
             if (cur_step < final_step) (void)_dev->transfer_async({}, final_step, 0u);
             return false;

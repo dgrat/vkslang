@@ -86,9 +86,6 @@ private:
     bool _ok = true;
 };
 
-// Backward-compatible alias for HostIO.
-using ArenaStager = HostIO;
-
 // Runs a structured kernel callback inside a scoped ScratchArena + Batch with automatic host staging.
 template <typename Fn>
     requires std::invocable<Fn, HostIO&>

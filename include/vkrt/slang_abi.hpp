@@ -121,7 +121,4 @@ struct SlabLayout {
     }
 };
 
-// Backward-compatible alias for SlabLayout.
-using BumpLayout = SlabLayout;
-
 } // namespace vkrt

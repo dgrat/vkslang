@@ -80,7 +80,7 @@ cache.begin_step();
 for (vkstream::UnitId id : access_order) {
     // Loads block `id` into VRAM if missing, and locks its slot until `}`
     vkstream::SlotGuard slot{cache, id};
-    use_device_addr(slot.addr()); // 64-bit GPU address to pass to your shader
+    use_device_ptr(slot.ptr<float>()); // Typed 64-bit GPU pointer for your shader
 }
 ```
 

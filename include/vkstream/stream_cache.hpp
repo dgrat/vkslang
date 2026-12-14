@@ -305,6 +305,11 @@ public:
 
     [[nodiscard]] std::uint64_t addr() const noexcept { return _addr; }
 
+    template <typename T>
+    [[nodiscard]] vkrt::DevicePtr<T> ptr() const noexcept { return vkrt::DevicePtr<T>{_addr}; }
+
+    [[nodiscard]] vkrt::BufferSlice slice() const noexcept { return _cache.slot_slice(_id); }
+
 private:
     StreamCache& _cache;
     UnitId _id = kInvalidUnit;

@@ -8,7 +8,7 @@
 // 3 short examples:
 //   1. DmaPipe:     Upload 32 MiB in chunks so CPU copies and PCIe overlap.
 //   2. StreamCache: Keep 8 blocks in RAM using only 4 VRAM slots (LRU cache).
-//   3. Tiling:      Slice a 3D tensor into strips that fit a small VRAM budget.
+//   3. Tiling:      Slice a 3D tensor into chunks that fit a small VRAM budget.
 // =============================================================================
 
 #include <vkstream/vkstream.hpp>
@@ -90,9 +90,9 @@ int main() {
         cache.begin_step();
         for (vkstream::UnitId id : access_order) {
             // RAII guard: loads block `id` on a miss and pins its VRAM slot until `}`
-            // so nothing can evict it while your shader uses `slot.addr()`.
+            // so nothing can evict it while your shader uses `slot.ptr<T>()` / `slot.addr()`.
             vkstream::SlotGuard slot{cache, id};
-            if (slot.addr() == 0ULL) {
+            if (!slot.ptr<std::byte>()) {
                 std::fprintf(stderr, "Example 2: failed to load block %u.\n", id);
                 return 1;
             }
@@ -107,8 +107,8 @@ int main() {
     // =========================================================================
     // Example 3: Tiling (stream a 3D tensor through a small VRAM budget)
     // =========================================================================
-    // When a tensor is larger than free VRAM, `vkstream::stream` splits the outer
-    // axis into strips and runs upload -> GPU work -> download for each strip.
+    // When a tensor is larger than free VRAM, `vkstream::stream_inout` splits the
+    // outer axis into chunks and runs upload -> GPU work -> download for each chunk.
     {
         constexpr std::uint32_t kSlices = 16u;
         constexpr std::uint32_t kRows   = 64u;
@@ -120,21 +120,21 @@ int main() {
         for (std::size_t i = 0; i < kTotal; ++i) host_in[i] = static_cast<float>(i % 1000u);
 
         // Wrap the flat vectors with a 3D shape (16 x 64 x 256) with zero copy.
-        vkstream::HostView<const float, 3u> in_3d{host_in.data(), kSlices, kRows, kCols};
-        vkstream::HostView<float, 3u>       out_3d{host_out.data(), kSlices, kRows, kCols};
+        vkrt::HostView<const float, 3u> in_3d{host_in.data(), kSlices, kRows, kCols};
+        vkrt::HostView<float, 3u>       out_3d{host_out.data(), kSlices, kRows, kCols};
 
-        // Pick the max slices per strip that fit our 256 KiB budget (here: 4 slices).
+        // Pick how many outer slices per chunk fit our 256 KiB budget (here: 4 slices).
         constexpr std::size_t kTinyVramBudget = 256ULL << 10;
-        const std::uint32_t strip = vkstream::compute_strip(in_3d, kTinyVramBudget);
+        const std::uint32_t chunk = vkstream::chunk_size(in_3d, kTinyVramBudget);
 
-        // Allocate small GPU buffers for one strip and reuse them for all 16 slices.
-        vkrt::Buffer<float> gpu_in  = dev.alloc_device<float>(std::size_t{strip} * in_3d.slice_elems());
-        vkrt::Buffer<float> gpu_out = dev.alloc_device<float>(std::size_t{strip} * out_3d.slice_elems());
+        // Allocate small GPU buffers for one chunk and reuse them for all 16 slices.
+        vkrt::Buffer<float> gpu_in  = dev.alloc_device<float>(std::size_t{chunk} * in_3d.slice_elems());
+        vkrt::Buffer<float> gpu_out = dev.alloc_device<float>(std::size_t{chunk} * out_3d.slice_elems());
 
-        const bool ok = vkstream::stream(
-            in_3d, out_3d, strip, gpu_in, gpu_out,
+        const bool ok = vkstream::stream_inout(
+            in_3d, out_3d, chunk, gpu_in, gpu_out,
             [&](std::uint32_t /*start_slice*/, std::uint32_t num_slices) noexcept {
-                // Runs once per strip on GPU (we copy in -> out instead of a custom shader).
+                // Runs once per chunk on GPU (we copy in -> out instead of a custom shader).
                 const std::size_t elems = std::size_t{num_slices} * in_3d.slice_elems();
                 vkrt::Batch batch = dev.batch(); // RAII: submits & waits at `}`
                 dev.copy(gpu_in.slice(0u, elems), gpu_out.slice(0u, elems));
@@ -144,7 +144,7 @@ int main() {
             std::fprintf(stderr, "Example 3 (Tiling) failed.\n");
             return 1;
         }
-        std::printf("[vkstream_demo] 3. Tiling (16 slices in %u-slice strips): OK\n", strip);
+        std::printf("[vkstream_demo] 3. Tiling (16 slices in %u-slice chunks): OK\n", chunk);
     }
 
     std::printf("[vkstream_demo] OK\n");

@@ -53,11 +53,11 @@ struct BufferSlice {
     }
 
     // Carves a sub-range from this slice (length == 0 selects the remainder).
-    [[nodiscard]] constexpr BufferSlice subslice(std::size_t byte_offset, std::size_t byte_len = 0) const noexcept {
-        assert(byte_offset <= bytes && "BufferSlice subslice offset out of bounds");
+    [[nodiscard]] constexpr BufferSlice slice(std::size_t byte_offset, std::size_t byte_len = 0) const noexcept {
+        assert(byte_offset <= bytes && "BufferSlice::slice offset out of bounds");
         const std::size_t avail = bytes - byte_offset;
         const std::size_t len = (byte_len == 0) ? avail : byte_len;
-        assert(len <= avail && "BufferSlice subslice length out of bounds");
+        assert(len <= avail && "BufferSlice::slice length out of bounds");
         return BufferSlice{impl, offset + byte_offset, len, addr + byte_offset};
     }
 
@@ -90,6 +90,71 @@ struct BufferSlice {
     }
 };
 
+// N-dimensional row-major CPU view (mirrors DeviceView<T, Rank>).
+template <typename T, std::size_t Rank = 1u>
+    requires (Rank >= 1u)
+struct HostView {
+    T* data = nullptr;
+    std::array<std::uint32_t, Rank> shape{};
+
+    constexpr HostView() noexcept = default;
+
+    template <std::convertible_to<std::uint32_t>... Dims>
+        requires (sizeof...(Dims) == Rank)
+    constexpr HostView(T* ptr, Dims... dims) noexcept
+        : data(ptr), shape{static_cast<std::uint32_t>(dims)...} {}
+
+    constexpr operator HostView<const T, Rank>() const noexcept
+        requires (!std::is_const_v<T>)
+    {
+        HostView<const T, Rank> out{};
+        out.data = data;
+        out.shape = shape;
+        return out;
+    }
+
+    [[nodiscard]] constexpr std::uint32_t extent(std::size_t axis) const noexcept { return shape[axis]; }
+    [[nodiscard]] constexpr std::uint32_t outer() const noexcept { return shape[0]; }
+    [[nodiscard]] constexpr std::uint32_t len() const noexcept requires (Rank == 1u) { return shape[0]; }
+    [[nodiscard]] constexpr std::uint32_t rows() const noexcept requires (Rank == 2u) { return shape[0]; }
+    [[nodiscard]] constexpr std::uint32_t cols() const noexcept requires (Rank == 2u) { return shape[1]; }
+
+    [[nodiscard]] constexpr std::size_t slice_elems() const noexcept {
+        std::size_t n = 1u;
+        for (std::size_t axis = 1u; axis < Rank; ++axis) n *= shape[axis];
+        return n;
+    }
+
+    [[nodiscard]] constexpr std::size_t slice_bytes() const noexcept { return slice_elems() * sizeof(T); }
+    [[nodiscard]] constexpr std::size_t size() const noexcept { return static_cast<std::size_t>(shape[0]) * slice_elems(); }
+    [[nodiscard]] constexpr std::size_t bytes() const noexcept { return size() * sizeof(T); }
+    [[nodiscard]] constexpr bool empty() const noexcept { return data == nullptr || size() == 0u; }
+    [[nodiscard]] constexpr std::span<T> as_span() const noexcept { return {data, size()}; }
+
+    [[nodiscard]] constexpr std::span<T> slices(std::uint32_t first, std::uint32_t count) const noexcept {
+        assert(first <= shape[0] && count <= shape[0] - first && "HostView::slices out of bounds");
+        const std::size_t stride = slice_elems();
+        return {data + static_cast<std::size_t>(first) * stride, static_cast<std::size_t>(count) * stride};
+    }
+
+    [[nodiscard]] constexpr HostView sub(std::uint32_t first, std::uint32_t count) const noexcept {
+        assert(first <= shape[0] && count <= shape[0] - first && "HostView::sub out of bounds");
+        HostView out = *this;
+        out.data = data + static_cast<std::size_t>(first) * slice_elems();
+        out.shape[0] = count;
+        return out;
+    }
+
+    template <typename View>
+        requires (Rank == 2u)
+    [[nodiscard]] static constexpr HostView from_matrix(const View& view) noexcept {
+        return {view.data, view.rows, view.cols};
+    }
+};
+
+template <typename T, std::convertible_to<std::uint32_t>... Dims>
+HostView(T*, Dims...) -> HostView<T, sizeof...(Dims)>;
+
 // N-dimensional row-major GPU view matching Slang DeviceView<T, Rank> (8 + 4*Rank B scalar layout).
 template <typename T = float, std::size_t Rank = 1u>
     requires (Rank >= 1u)
@@ -99,25 +164,35 @@ struct DeviceView {
     std::uint64_t data = 0;
     std::array<std::uint32_t, Rank> shape{};
 
+    [[nodiscard]] constexpr std::uint32_t extent(std::size_t axis) const noexcept { return shape[axis]; }
+    [[nodiscard]] constexpr std::uint32_t outer() const noexcept { return shape[0]; }
     [[nodiscard]] constexpr std::uint32_t len() const noexcept requires (Rank == 1u) { return shape[0]; }
     [[nodiscard]] constexpr std::uint32_t rows() const noexcept requires (Rank == 2u) { return shape[0]; }
     [[nodiscard]] constexpr std::uint32_t cols() const noexcept requires (Rank == 2u) { return shape[1]; }
-    [[nodiscard]] constexpr bool empty() const noexcept { return data == 0 || size() == 0u; }
 
-    [[nodiscard]] constexpr std::size_t size() const noexcept {
+    [[nodiscard]] constexpr std::size_t slice_elems() const noexcept {
         std::size_t n = 1u;
-        for (std::uint32_t d : shape) n *= d;
+        for (std::size_t axis = 1u; axis < Rank; ++axis) n *= shape[axis];
         return n;
     }
 
     template <typename U = T>
-    [[nodiscard]] constexpr std::size_t bytes() const noexcept { return size() * sizeof(U); }
+    [[nodiscard]] constexpr std::size_t slice_bytes() const noexcept { return slice_elems() * sizeof(U); }
+
+    [[nodiscard]] constexpr std::size_t size() const noexcept { return static_cast<std::size_t>(shape[0]) * slice_elems(); }
 
     template <typename U = T>
-        requires (Rank == 2u)
-    [[nodiscard]] constexpr DeviceView row_range(std::uint32_t first, std::uint32_t count) const noexcept {
-        assert(first <= shape[0] && count <= shape[0] - first && "DeviceView::row_range out of bounds");
-        return {data + static_cast<std::uint64_t>(first) * shape[1] * sizeof(U), {count, shape[1]}};
+    [[nodiscard]] constexpr std::size_t bytes() const noexcept { return size() * sizeof(U); }
+
+    [[nodiscard]] constexpr bool empty() const noexcept { return data == 0 || size() == 0u; }
+
+    template <typename U = T>
+    [[nodiscard]] constexpr DeviceView sub(std::uint32_t first, std::uint32_t count) const noexcept {
+        assert(first <= shape[0] && count <= shape[0] - first && "DeviceView::sub out of bounds");
+        DeviceView out = *this;
+        out.data = data + static_cast<std::uint64_t>(first) * slice_bytes<U>();
+        out.shape[0] = count;
+        return out;
     }
 
     template <typename U = T, std::convertible_to<std::uint32_t>... Dims>

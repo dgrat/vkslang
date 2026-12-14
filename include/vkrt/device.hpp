@@ -76,9 +76,6 @@ private:
     bool _owns_batch = false;
 };
 
-// Backward-compatible alias for ScopedBatch.
-using ArenaBatch = ScopedBatch;
-
 // Hardware classification of a physical Vulkan device.
 enum class DeviceKind : std::uint8_t {
     Discrete = 0,
@@ -227,9 +224,6 @@ public:
     [[nodiscard]] ScopedBatch scoped_batch(std::size_t min_arena_bytes = kDefaultArenaBytes) noexcept {
         return ScopedBatch{*this, default_arena(min_arena_bytes)};
     }
-
-    // Backward-compatible alias for scoped_batch(arena).
-    [[nodiscard]] ScopedBatch batch(ScratchArena& arena) noexcept { return scoped_batch(arena); }
 
     // Manual batch lifecycle controls (prefer RAII Batch where possible).
     void begin_batch() noexcept;
