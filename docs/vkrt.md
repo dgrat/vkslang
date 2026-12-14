@@ -4,9 +4,9 @@ Eigenständige, modell-agnostische Vulkan-1.3-Compute-Runtime hinter einer strik
 
 ## Bausteine
 
-- **`ComputeDevice`** ([device.hpp](device.hpp)): Device-/Queue-Verwaltung, `alloc_device<T>`, `alloc_host<T>`, `create_arena`, `launch(KernelSpec, ...)`, `launch_indirect`, `batch()`, `batch(arena)`, `copy`, `fill`, `transfer_async`.
+- **`ComputeDevice`** ([device.hpp](device.hpp)): Device-/Queue-Verwaltung, `alloc_device<T>`, `alloc_host<T>`, `create_arena`, `default_arena`, `launch(KernelSpec, ...)`, `launch_indirect`, `batch()`, `batch(arena)`, `arena_batch()`, `copy`, `fill`, `transfer_async`.
 - **`Buffer<T>` & `BufferSlice`** ([buffer.hpp](buffer.hpp)): Move-only RAII-Buffer mit 64-Bit-BDA (`DevicePtr<T>` / `DevicePtr<const T>`), `upload`/`download`, impliziter Konvertierung nach `BufferSlice`/`slang::Span<T>` (`.span()` / `.slice()`) und opaker `const BufferImpl* impl()` (0 ns Overhead für `copy`/`fill`/`indirect`, kein `friend`, keine BDA-Registry).
-- **`ScratchArena`, `ArenaScope` & `ArenaBatch`** ([arena.hpp](arena.hpp), [device.hpp](device.hpp)): Linearer Bump-Suballocator (256-B-Alignment) über einen VRAM-Slab: 0 ns temporäre Allokation (`ArenaView<T>` konvertiert implizit nach `BufferSlice` & `slang::Span<T>`), automatisches Zurücksetzen am Scope-Ende; `dev.batch(arena)` kombiniert `Batch` + `ArenaScope` synchron in fester Reihenfolge.
+- **`ScratchArena`, `ArenaScope` & `ArenaBatch`** ([arena.hpp](arena.hpp), [device.hpp](device.hpp)): Linearer Bump-Suballocator (256-B-Alignment) über einen VRAM-Slab: 0 ns temporäre Allokation (`ArenaView<T>` mit elementbasiertem `.slice(off, count)` & impliziter Konvertierung nach `BufferSlice` / `slang::Span<T>`), automatisches Zurücksetzen am Scope-Ende; `dev.arena_batch()` (lazy 16-MiB-Default-Arena) bzw. `dev.batch(arena)` kombiniert `Batch` + `ArenaScope` synchron in fester Reihenfolge.
 - **`KernelSpec<Blocks...>`** ([kernel.hpp](kernel.hpp)) & **`slang_abi.hpp`** ([slang_abi.hpp](slang_abi.hpp)): Automatisch aus SPIR-V generierte `0..N` `uniform`-Structs + `consteval` Scalar-Block-Layout (`<= 160 B`), `<Struct>_t`-Type-Aliases, `<Name>Args`-Aggregat mit Shader-Parameternamen, Workgroup-Größe aus `[numthreads]` und typisiertes `kernel.launch(dev, grid, ...)`.
 - **`eval` & `Batch`** ([eval.hpp](eval.hpp)): Symmetrischer RAII-`Batch` für den Hotpath + `ArenaStager` (`stager.in(...)` / `stager.out_span(...)`) für "Input rein → Result raus".
 
@@ -29,14 +29,13 @@ Für Prototypen, Tests oder Pack-Helfer ohne manuelles Buffer-Management. `vkrt:
 
 ```cpp
 vkrt::ComputeDevice dev = vkrt::ComputeDevice::create();
-vkrt::ScratchArena arena = dev.create_arena(4ULL << 20);
 
 std::vector<float> a(4096, 1.0f);
 std::vector<float> b(4096, 2.0f);
 std::vector<float> out(4096, 0.0f);
 
 const vkrt::Grid grid = kDemoAxpby.grid_linear_2d(4096u);
-const bool ok = vkrt::eval(dev, arena, [&](vkrt::ArenaStager& stager) noexcept {
+const bool ok = vkrt::eval(dev, [&](vkrt::ArenaStager& stager) noexcept {
     kDemoAxpby.launch(dev, grid,
                       {.a = stager.in(a), .b = stager.in(b), .alpha_beta = {2.5f, -0.75f}},
                       {.dst = stager.out_span(out)});
@@ -57,7 +56,7 @@ vkrt::Buffer<float> buf_out = dev.alloc_device<float>(count);
 (void)buf_b.upload(b);
 
 {
-    vkrt::ArenaBatch guard = dev.batch(arena); // Batch + ArenaScope (flush vor rewind)
+    vkrt::ArenaBatch guard = dev.arena_batch(); // oder dev.batch(arena) für eigenes Budget
     vkrt::ArenaView<float> tmp = guard.alloc<float>(count, 0.0f); // optionales 4-B-Fill
 
     DemoAxpbyArgs args{};
@@ -65,8 +64,8 @@ vkrt::Buffer<float> buf_out = dev.alloc_device<float>(count);
     args.output = {.dst = tmp};
     kDemoAxpby.launch(dev, grid, args);
     dev.copy(tmp, buf_out); // Voll-Kopie via implizitem BufferSlice
-    // Teil-Kopie (Offset + Länge):
-    // dev.copy(tmp.slice.subslice(off_bytes, len_bytes), buf_out.slice(off_elems, len_elems));
+    // Teil-Kopie (Element-Offset + Länge):
+    // dev.copy(tmp.slice(off_elems, len_elems), buf_out.slice(off_elems, len_elems));
 } // <- GPU-Flush + Arena-Rewind automatisch
 
 std::vector<float> result(count);

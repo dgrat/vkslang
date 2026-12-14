@@ -17,6 +17,9 @@ namespace vkrt {
 struct DeviceImpl;
 class ComputeDevice;
 
+// Default lazy scratch arena capacity (16 MiB) for vkrt::eval(dev, fn) and dev.arena_batch().
+inline constexpr std::size_t kDefaultArenaBytes = 16ULL << 20;
+
 // Non-movable RAII compute batch scope (symmetrical begin/flush or explicit async submit).
 class Batch final {
 public:
@@ -139,6 +142,9 @@ public:
         return ScratchArena{alloc_raw_device(byte_len, indirect)};
     }
 
+    // Returns the device's lazy default ScratchArena (allocates/grows to at least min_bytes when idle).
+    [[nodiscard]] ScratchArena& default_arena(std::size_t min_bytes = kDefaultArenaBytes) noexcept;
+
     // Returns true if spec compiles into a valid compute pipeline on this device (cached per spec).
     template <PushStruct... Blocks>
     [[nodiscard]] bool can_compile(const KernelSpec<Blocks...>& spec) noexcept {
@@ -214,6 +220,11 @@ public:
     // Opens a scoped synchronous compute batch + ScratchArena frame (flushes before rewinding arena).
     [[nodiscard]] ArenaBatch batch(ScratchArena& arena) noexcept { return ArenaBatch{*this, arena}; }
 
+    // Opens a scoped synchronous compute batch backed by the device's lazy default ScratchArena.
+    [[nodiscard]] ArenaBatch arena_batch(std::size_t min_arena_bytes = kDefaultArenaBytes) noexcept {
+        return ArenaBatch{*this, default_arena(min_arena_bytes)};
+    }
+
     // Manual batch lifecycle controls (prefer RAII Batch where possible).
     void begin_batch() noexcept;
     [[nodiscard]] bool is_batching() const noexcept;
@@ -222,6 +233,7 @@ public:
     // Submits any open batch (synchronously when wait=true) and immediately reopens a fresh batch.
     std::uint64_t split_batch(bool wait = false) noexcept;
     [[nodiscard]] std::uint64_t compute_step() const noexcept;
+    [[nodiscard]] std::uint64_t transfer_step() const noexcept;
 
     // Blocks the calling thread until compute_timeline reaches timeline_step.
     void wait_compute(std::uint64_t timeline_step) noexcept;
@@ -304,7 +316,7 @@ template <typename T>
 inline ArenaView<T> ArenaBatch::alloc(std::size_t count, std::type_identity_t<T> init,
                                       bool barrier_after) noexcept {
     ArenaView<T> view = _scope.alloc<T>(count);
-    if (!view.empty()) _dev.fill(view.slice, std::bit_cast<std::uint32_t>(init), barrier_after);
+    if (!view.empty()) _dev.fill(view.slice(), std::bit_cast<std::uint32_t>(init), barrier_after);
     return view;
 }
 

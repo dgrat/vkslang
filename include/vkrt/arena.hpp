@@ -16,30 +16,46 @@ inline constexpr std::size_t kArenaAlignBytes = 256u;
 // Typed non-owning sub-allocation carved from a ScratchArena.
 template <typename T>
     requires std::is_trivially_copyable_v<T>
-struct ArenaView {
-    BufferSlice slice{};
-    std::size_t count = 0;
+class ArenaView {
+public:
+    constexpr ArenaView() noexcept = default;
+    constexpr ArenaView(BufferSlice slice, std::size_t count) noexcept : _slice(slice), _count(count) {}
 
-    [[nodiscard]] constexpr bool empty() const noexcept { return count == 0 || slice.empty(); }
-    [[nodiscard]] constexpr std::uint64_t addr() const noexcept { return slice.addr; }
-    [[nodiscard]] constexpr std::size_t size() const noexcept { return count; }
-    [[nodiscard]] constexpr std::size_t bytes() const noexcept { return slice.bytes; }
-    [[nodiscard]] constexpr DevicePtr<T> ptr() const noexcept { return DevicePtr<T>{slice.addr}; }
-    [[nodiscard]] constexpr DevicePtr<const T> cptr() const noexcept { return DevicePtr<const T>{slice.addr}; }
+    [[nodiscard]] constexpr bool empty() const noexcept { return _count == 0 || _slice.empty(); }
+    [[nodiscard]] constexpr std::uint64_t addr() const noexcept { return _slice.addr; }
+    [[nodiscard]] constexpr std::size_t size() const noexcept { return _count; }
+    [[nodiscard]] constexpr std::size_t bytes() const noexcept { return _slice.bytes; }
+    [[nodiscard]] constexpr DevicePtr<T> ptr(std::size_t elem_offset = 0) const noexcept {
+        assert(elem_offset <= _count && "ArenaView::ptr offset out of bounds");
+        return DevicePtr<T>{_slice.addr + elem_offset * sizeof(T)};
+    }
+    [[nodiscard]] constexpr DevicePtr<const T> cptr(std::size_t elem_offset = 0) const noexcept {
+        assert(elem_offset <= _count && "ArenaView::cptr offset out of bounds");
+        return DevicePtr<const T>{_slice.addr + elem_offset * sizeof(T)};
+    }
+
+    // Returns a BufferSlice covering [elem_offset, elem_offset + elem_count) (0 = remainder).
+    [[nodiscard]] constexpr BufferSlice slice(std::size_t elem_offset = 0, std::size_t elem_count = 0) const noexcept {
+        return _slice.subslice(elem_offset * sizeof(T), elem_count * sizeof(T));
+    }
 
     // Returns a Slang Span<T> covering [elem_offset, elem_offset + elem_count) (0 = remainder).
     [[nodiscard]] constexpr slang::Span<std::remove_cv_t<T>> span(std::size_t elem_offset = 0,
                                                                   std::size_t elem_count = 0) const noexcept {
-        assert(elem_offset <= count && "ArenaView::span offset out of bounds");
-        const std::size_t avail = count - elem_offset;
+        assert(elem_offset <= _count && "ArenaView::span offset out of bounds");
+        const std::size_t avail = _count - elem_offset;
         const std::size_t len = (elem_count == 0) ? avail : elem_count;
         assert(len <= avail && len <= UINT32_MAX && "ArenaView::span length out of bounds");
-        return {slice.addr + elem_offset * sizeof(T), static_cast<std::uint32_t>(len)};
+        return {_slice.addr + elem_offset * sizeof(T), static_cast<std::uint32_t>(len)};
     }
 
     // Implicitly views an ArenaView<T> as a BufferSlice or Slang Span<T>.
-    constexpr operator BufferSlice() const noexcept { return slice; }
+    constexpr operator BufferSlice() const noexcept { return _slice; }
     constexpr operator slang::Span<std::remove_cv_t<T>>() const noexcept { return span(); }
+
+private:
+    BufferSlice _slice{};
+    std::size_t _count = 0;
 };
 
 static_assert(std::is_convertible_v<ArenaView<float>, BufferSlice>);

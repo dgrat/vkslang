@@ -21,7 +21,7 @@ template <typename T>
 [[nodiscard]] ArenaView<T> stage_in(ScratchArena& arena, ArenaScope& scope, std::span<const T> host_data) noexcept {
     ArenaView<T> view = scope.alloc<T>(host_data.size());
     if (view.empty()) return {};
-    if (!arena.slab().upload(std::as_bytes(host_data), view.slice.offset)) return {};
+    if (!arena.slab().upload(std::as_bytes(host_data), view.slice().offset)) return {};
     return view;
 }
 
@@ -41,7 +41,16 @@ public:
         const std::span<const Elem> span_in{host_data};
         const ArenaView<Elem> view = stage_in<Elem>(_arena, _scope, span_in);
         if (view.empty() && !span_in.empty()) _ok = false;
-        return view.slice.addr;
+        return view.addr();
+    }
+
+    // Uploads a contiguous host range into the scratch arena and returns a Slang Span<Elem>.
+    template <std::ranges::contiguous_range R>
+        requires std::is_trivially_copyable_v<std::ranges::range_value_t<R>>
+    [[nodiscard]] auto in_span(const R& host_data) noexcept {
+        using Elem = std::remove_cv_t<std::ranges::range_value_t<R>>;
+        const std::span<const Elem> span_in{host_data};
+        return slang::Span<Elem>{in(span_in), static_cast<std::uint32_t>(span_in.size())};
     }
 
     // Allocates an output slice in the scratch arena, schedules post-batch download, and returns its 64-bit BDA.
@@ -56,8 +65,8 @@ public:
             _ok = false;
             return 0ULL;
         }
-        _downloads[_download_count++] = {std::as_writable_bytes(span_out), view.slice.offset};
-        return view.slice.addr;
+        _downloads[_download_count++] = {std::as_writable_bytes(span_out), view.slice().offset};
+        return view.addr();
     }
 
     // Allocates an output slice in the scratch arena, schedules download, and returns a Slang Span<Elem>.
@@ -108,6 +117,15 @@ template <typename Fn>
         fn(stager);
     }
     return stager.finish_downloads();
+}
+
+// Convenience overload using the device's lazy default ScratchArena (allocates 16 MiB on first use).
+template <typename Fn>
+    requires std::invocable<Fn, ArenaStager&>
+[[nodiscard]] bool eval(ComputeDevice& dev, Fn&& fn,
+                        std::size_t min_arena_bytes = kDefaultArenaBytes) noexcept {
+    if (!dev) return false;
+    return eval(dev, dev.default_arena(min_arena_bytes), std::forward<Fn>(fn));
 }
 
 } // namespace vkrt

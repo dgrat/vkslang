@@ -38,8 +38,9 @@ void StreamCache::init(vkrt::ComputeDevice& dev,
     _vram_bytes = 0u;
     _sched.clear();
     _sched_cursor = 0u;
-    _timeline_counter = 0u;
-    _last_waited_step = 0u;
+    const std::uint64_t base_step = dev.transfer_step();
+    _timeline_counter = base_step;
+    _last_waited_step = base_step;
     _lru_clock = 0u;
     _access_counter = 0u;
     _next_rr = 0u;

@@ -65,20 +65,17 @@ int main() {
         expected[i] = kAlpha * a[i] + kBeta * b[i];
     }
 
-    // Pre-allocate 1 MiB of temporary GPU scratch memory so we avoid slow
-    // per-call Vulkan allocations.
-    vkrt::ScratchArena arena = dev.create_arena(1ULL << 20);
-
     // Compute how many 256-thread workgroups are needed to cover `kCount` items.
     const vkrt::Grid grid = kDemoAxpby.grid_linear_2d(kCount);
 
     // -------------------------------------------------------------------------
     // Way 1 (Easy): Auto-stage CPU data with `vkrt::eval`
     // -------------------------------------------------------------------------
-    // Use this for simple tools or one-off calls: `stager.in()` uploads inputs,
+    // Use this for simple tools or one-off calls: `vkrt::eval(dev, ...)` lazily
+    // allocates a default scratch arena, `stager.in()` uploads inputs,
     // `stager.out_span()` downloads results, and the arena resets when done.
     std::vector<float> out_easy(kCount, 0.0f);
-    const bool ok_easy = vkrt::eval(dev, arena, [&](vkrt::ArenaStager& stager) noexcept {
+    const bool ok_easy = vkrt::eval(dev, [&](vkrt::ArenaStager& stager) noexcept {
         // Parameter style 1 (inline): pass each uniform struct directly as `{ ... }`,
         // or named as `{.input = {...}, .output = {...}}` (see Way 2 for dynamic `Args`).
         kDemoAxpby.launch(dev, grid,
@@ -109,9 +106,10 @@ int main() {
     constexpr std::uint32_t kQ3Offset = 2u * kQuarter;
 
     {
-        // Combined RAII guard: opens a compute batch + ArenaScope in guaranteed order
-        // (flushes & waits for GPU completion first, then rewinds `gpu_tmp` in 0 ns).
-        vkrt::ArenaBatch guard = dev.batch(arena);
+        // Combined RAII guard: opens a compute batch + ArenaScope on the device's lazy
+        // default arena (or pass your own via `dev.batch(arena)`). Flushes GPU work
+        // first, then rewinds `gpu_tmp` in 0 ns.
+        vkrt::ArenaBatch guard = dev.arena_batch();
         vkrt::ArenaView<float> gpu_tmp = guard.alloc<float>(kCount, 0.0f);
 
         // Parameter style 2 (dynamic `Args`): populate or update named shader parameters
@@ -125,7 +123,7 @@ int main() {
 
         // Partial copy example: zero all of `gpu_out`, then copy only Q3 [2048, 3072).
         // Layout: [ Q1 | Q2 | Q3 | Q4 ] -> [ 0 | 0 | Q3 | 0 ].
-        auto q3in_slice  = gpu_tmp.slice.subslice(kQ3Offset * sizeof(float), kQuarter * sizeof(float));
+        auto q3in_slice  = gpu_tmp.slice(kQ3Offset, kQuarter);
         auto q3out_slice = gpu_out.slice(kQ3Offset, kQuarter);
 
         dev.fill(gpu_out, 0u); // Zero out everything

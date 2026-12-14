@@ -525,6 +525,7 @@ void dispatch_raw(ComputeDevice& dev, std::uint32_t slot, const ScalarPush& push
 void ComputeDevice::DeviceDeleter::operator()(DeviceImpl* ptr) const noexcept {
     if (ptr == nullptr) return;
     try { ptr->device.waitIdle(); } catch (...) {}
+    ptr->default_arena = {};
     ptr->profiler.reset();
     delete ptr;
 }
@@ -756,9 +757,29 @@ std::uint64_t ComputeDevice::split_batch(bool wait) noexcept {
     return step;
 }
 
+// Returns the device's lazy default ScratchArena (allocates/grows to at least min_bytes when idle).
+ScratchArena& ComputeDevice::default_arena(std::size_t min_bytes) noexcept {
+    static ScratchArena kEmptyArena{};
+    if (!_impl) return kEmptyArena;
+    const std::size_t req = std::max(min_bytes, kDefaultArenaBytes);
+    if (_impl->default_arena.capacity() < req && _impl->default_arena.used() == 0u) {
+        if (!_impl->default_arena.empty() && (_impl->recording_batch || _impl->compute_in_flight)) {
+            flush_batch();
+        }
+        ScratchArena fresh = create_arena(req);
+        if (!fresh.empty()) _impl->default_arena = std::move(fresh);
+    }
+    return _impl->default_arena;
+}
+
 // Returns the highest compute timeline step submitted so far on this device.
 std::uint64_t ComputeDevice::compute_step() const noexcept {
     return _impl ? _impl->compute_step.load() : 0ULL;
+}
+
+// Returns the highest transfer timeline step submitted so far on this device.
+std::uint64_t ComputeDevice::transfer_step() const noexcept {
+    return _impl ? _impl->highest_transfer_step.load() : 0ULL;
 }
 
 // Blocks the calling thread until compute_timeline reaches timeline_step.

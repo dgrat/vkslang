@@ -33,10 +33,9 @@ void demo_axpby(uint3 group_id : SV_GroupID, uint local_id : SV_GroupIndex,
 #include "demo_axpby_spv.hpp" // Auto-generated from demo.slang
 
 vkrt::ComputeDevice dev = vkrt::ComputeDevice::create();
-vkrt::ScratchArena arena = dev.create_arena(1ULL << 20);
 const vkrt::Grid grid = kDemoAxpby.grid_linear_2d(count);
 
-vkrt::eval(dev, arena, [&](vkrt::ArenaStager& stager) noexcept {
+vkrt::eval(dev, [&](vkrt::ArenaStager& stager) noexcept {
     // Style 1 (inline): pass uniform structs directly
     kDemoAxpby.launch(dev, grid,
                       {.a = stager.in(a), .b = stager.in(b), .alpha_beta = {2.5f, -0.75f}},

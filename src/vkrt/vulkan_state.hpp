@@ -3,6 +3,8 @@
 #define VULKAN_HPP_NO_CONSTRUCTORS 1
 #include <vulkan/vulkan_raii.hpp>
 
+#include <vkrt/arena.hpp>
+
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -84,6 +86,7 @@ struct DeviceImpl {
 
     BufferImpl sync_staging{};
     std::size_t sync_staging_bytes = 0;
+    ScratchArena default_arena{};
 
     std::vector<PipelineSlot> pipelines{};
     std::array<const std::uint32_t*, kKernelLutSize> lut_keys{};
