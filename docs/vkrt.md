@@ -1,31 +1,27 @@
-# `vkrt`: CUDA-like C++23 Vulkan 1.3 Compute Runtime
+# `vkrt`: C++23 Vulkan 1.3 Compute Runtime
 
-Eigenständige, modell-agnostische Vulkan-1.3-Compute-Runtime hinter einer strikten Vulkan-Header-Firewall (kein `<vulkan/vulkan_raii.hpp>` in öffentlichen Headern). Linkt nur gegen `Vulkan::Vulkan`.
+Standalone Vulkan 1.3 compute runtime behind a strict Vulkan header firewall. Public headers never include `<vulkan/vulkan_raii.hpp>`, and the library links only against `Vulkan::Vulkan`.
 
-## Bausteine
+## Building Blocks
 
-- **`ComputeDevice`** ([device.hpp](device.hpp)): Device-/Queue-Verwaltung, `alloc_device<T>`, `alloc_host<T>`, `create_arena`, `default_arena`, `launch(KernelSpec, ...)`, `launch_indirect`, `batch()`, `scoped_batch()`, `scoped_batch(arena)`, `copy`, `fill`, `transfer_async`.
-- **`Buffer<T>` & `BufferSlice`** ([buffer.hpp](buffer.hpp)): Move-only RAII-Buffer mit 64-Bit-BDA (`DevicePtr<T>` / `DevicePtr<const T>`), `upload`/`download`, impliziter Konvertierung nach `BufferSlice`/`slang::Span<T>` (`.span()` / `.slice()`) und opaker `const BufferImpl* impl()` (0 ns Overhead für `copy`/`fill`/`indirect`, kein `friend`, keine BDA-Registry).
-- **`ScratchArena`, `ArenaScope` & `ScopedBatch`** ([arena.hpp](arena.hpp), [device.hpp](device.hpp)): Linearer Bump-Suballocator (256-B-Alignment) über einen VRAM-Slab: 0 ns temporäre Allokation (`ArenaView<T>` mit elementbasiertem `.slice(off, count)` & impliziter Konvertierung nach `BufferSlice` / `slang::Span<T>`), automatisches Zurücksetzen am Scope-Ende; `dev.scoped_batch()` (lazy 16-MiB-Default-Arena) bzw. `dev.scoped_batch(arena)` kombiniert `Batch` + `ArenaScope` synchron in fester Reihenfolge.
-- **`KernelSpec<Blocks...>`** ([kernel.hpp](kernel.hpp)) & **`slang_abi.hpp`** ([slang_abi.hpp](slang_abi.hpp)): Automatisch aus SPIR-V generierte `0..N` `uniform`-Structs + `consteval` Scalar-Block-Layout (`<= 160 B`), `<Struct>_t`-Type-Aliases, `<Name>Args`-Aggregat mit Shader-Parameternamen, Workgroup-Größe aus `[numthreads]` und typisiertes `kernel.launch(dev, grid, ...)`.
-- **`eval` & `Batch`** ([eval.hpp](eval.hpp)): Symmetrischer RAII-`Batch` für den Hotpath + `HostIO` (`io.in(...)` / `io.out(...)`) für "Input rein → Result raus".
+* **`ComputeDevice`** ([device.hpp](../include/vkrt/device.hpp)): Manages the GPU and queues, creates buffers and arenas (`alloc_device<T>`, `alloc_host<T>`, `create_arena`, `default_arena`), runs kernels (`launch`, `launch_indirect`), manages batches (`batch()`, `scoped_batch()`, `scoped_batch(arena)`), and performs transfers (`copy`, `fill`, `transfer_async`).
+* **`Buffer<T>` and `BufferSlice`** ([buffer.hpp](../include/vkrt/buffer.hpp)): Move only RAII buffer with typed 64 bit GPU pointers (`DevicePtr<T>` and `DevicePtr<const T>`). Raw `uint64_t` addresses do not implicitly convert to `DevicePtr<T>`. Provides `upload` and `download`, and implicitly converts lvalues to `BufferSlice`, `DevicePtr<T>`, or `slang::Span<T>`.
+* **`ScratchArena`, `ArenaScope`, and `ScopedBatch`** ([arena.hpp](../include/vkrt/arena.hpp), [device.hpp](../include/vkrt/device.hpp)): Linear bump allocator (256 byte aligned) inside a VRAM slab. `ArenaView<T>` gives instant temporary allocations with `.slice(off, count)` and implicit conversion to `BufferSlice`, `DevicePtr<T>`, and `slang::Span<T>`. `dev.scoped_batch()` and `dev.scoped_batch(arena)` flush GPU work first and rewind the arena automatically on scope exit.
+* **`KernelSpec<Blocks...>` and `slang_abi.hpp`** ([kernel.hpp](../include/vkrt/kernel.hpp), [slang_abi.hpp](../include/vkrt/slang_abi.hpp)): Generated structs from SPIR-V with compile time scalar layout checks (up to 160 bytes), `<Struct>_t` aliases, `<Name>Args` aggregates, workgroup sizes from `[numthreads]`, and typed `kernel.launch(dev, grid, ...)`.
+* **`eval` and `Batch`** ([eval.hpp](../include/vkrt/eval.hpp)): Symmetrical RAII `Batch` for fast loops, plus `HostIO` (`io.in(...)` and `io.out(...)`) returning `ArenaView<T>` for simple host to GPU calls.
 
----
+## Example 1: Generated Kernel Header (`spv_header_gen`)
 
-## Beispiel 1: Automatisch generierter Kernel-Header (`spv_header_gen`)
-
-`spv_header_gen` reflektiert beim Shader-Build direkt das kompilierte `.spv`-Binary (`0..N` `uniform`-Structs bis `160 B`) und erzeugt die Slang-Structs samt `<Struct>_t`-Aliases (`DemoAxpbyIn_t`, `DemoAxpbyOut_t`), das benannte Parameter-Aggregat `DemoAxpbyArgs` (`input`, `output`, …), `offsetof`-`static_assert`s sowie das Kernel-Objekt `kDemoAxpby`.
+`spv_header_gen` reads the compiled `.spv` binary at build time (`0..N` `uniform` structs up to 160 bytes). It writes the matching C++ structs with typed `DevicePtr<T>` fields, `<Struct>_t` aliases (`DemoAxpbyIn_t`, `DemoAxpbyOut_t`), the `<Name>Args` aggregate (`DemoAxpbyArgs`), `offsetof` checks, and the kernel object `kDemoAxpby`.
 
 ```cpp
 #include <vkrt/vkrt.hpp>
-#include "demo_axpby_spv.hpp" // generiert: DemoAxpbyIn_t, DemoAxpbyOut_t, DemoAxpbyArgs, kDemoAxpby
+#include "demo_axpby_spv.hpp" // Generates DemoAxpbyIn_t, DemoAxpbyOut_t, DemoAxpbyArgs, kDemoAxpby
 ```
 
----
+## Example 2: Easy Mode (`vkrt::eval` and `HostIO`)
 
-## Beispiel 2: Modus A ("Input rein -> Result raus" mit `vkrt::eval` + `HostIO`)
-
-Für Prototypen, Tests oder Pack-Helfer ohne manuelles Buffer-Management. `vkrt::eval` legt `io.in(...)` und `io.out(...)` temporär in der `ScratchArena` an, lädt hoch, dispatcht, lädt zurück und setzt die Arena automatisch zurück.
+Use this for prototypes, tests, or simple tools without manual GPU buffers. `io.in(...)` uploads host data and `io.out(...)` reserves output memory and downloads it after the batch finishes. Both return `ArenaView<T>`, which converts directly to both `DevicePtr<T>` (`FloatPtr`) and `slang::Span<T>`.
 
 ```cpp
 vkrt::ComputeDevice dev = vkrt::ComputeDevice::create();
@@ -42,11 +38,9 @@ const bool ok = vkrt::eval(dev, [&](vkrt::HostIO& io) noexcept {
 });
 ```
 
----
+## Example 3: Fast Mode (`ScratchArena` and `ScopedBatch`)
 
-## Beispiel 3: Modus B (Zero-Overhead Hotpath mit `ScratchArena` + `ScopedBatch`)
-
-Für Decode/Prefill ohne Allokations- oder Sync-Overhead zwischen Kernels: alle Dispatches, `fill` und `copy` laufen in einem Command Buffer; `ScopedBatch` (`dev.scoped_batch()` / `dev.scoped_batch(arena)`) flusht zuerst synchron die GPU und gibt `tmp` danach in 0 ns frei. Für asynchrone Submits (`Batch::submit_async()`) stehen weiterhin getrennte `ArenaScope` + `Batch` zur Verfügung.
+Use this for tight loops with persistent VRAM buffers and zero allocation overhead. All dispatches, `fill`, and `copy` calls share one command buffer. `ScopedBatch` flushes the GPU first and rewinds `tmp` when the scope ends. For async submits, use `Batch::submit_async()` with a separate `ArenaScope`.
 
 ```cpp
 vkrt::Buffer<float> buf_a = dev.alloc_device<float>(count);
@@ -56,41 +50,37 @@ vkrt::Buffer<float> buf_out = dev.alloc_device<float>(count);
 (void)buf_b.upload(b);
 
 {
-    vkrt::ScopedBatch guard = dev.scoped_batch(); // oder dev.scoped_batch(arena) für eigenes Budget
-    vkrt::ArenaView<float> tmp = guard.alloc<float>(count, 0.0f); // optionales 4-B-Fill
+    vkrt::ScopedBatch guard = dev.scoped_batch(); // Or dev.scoped_batch(arena) for a custom arena
+    vkrt::ArenaView<float> tmp = guard.alloc<float>(count, 0.0f); // Optional 4 byte fill
 
     DemoAxpbyArgs args{};
     args.input  = {.a = buf_a, .b = buf_b, .alpha_beta = {2.5f, -0.75f}};
     args.output = {.dst = tmp};
     kDemoAxpby.launch(dev, grid, args);
-    dev.copy(tmp, buf_out); // Voll-Kopie via implizitem BufferSlice
-    // Teil-Kopie (Element-Offset + Länge):
+    dev.copy(tmp, buf_out); // Full copy via implicit BufferSlice
+    // Partial copy using element offset and count:
     // dev.copy(tmp.slice(off_elems, len_elems), buf_out.slice(off_elems, len_elems));
-} // <- GPU-Flush + Arena-Rewind automatisch
+} // GPU flush and arena rewind happen here
 
 std::vector<float> result(count);
 (void)buf_out.download(result);
 ```
 
----
-
-## Beispiel 4: Indirekter Dispatch & Async-Transfer
+## Example 4: Indirect Dispatch and Async Transfer
 
 ```cpp
-// Indirekter Dispatch über BufferSlice (kein roher vk::Buffer nötig):
+// Indirect dispatch using BufferSlice:
 vkrt::Buffer<std::uint32_t> indirect_args = dev.alloc_device<std::uint32_t>(3, /*indirect=*/true);
-kMyKernel.launch_indirect(dev, indirect_args, {.src = buf_a.addr()}, {.dst = buf_out.addr()});
+kMyKernel.launch_indirect(dev, indirect_args, {.src = buf_a}, {.dst = buf_out});
 
-// Async-DMA auf dedizierter Transfer-Queue + GPU-seitiges Warten:
+// Async DMA on dedicated transfer queue plus GPU wait:
 vkrt::Buffer<float> pinned = dev.alloc_host<float>(count);
 const std::array<vkrt::TransferCopy, 1> copies{{{pinned, buf_a}}};
 (void)dev.transfer_async(copies, /*timeline_step=*/1ULL);
 dev.wait_transfer_on_gpu(1ULL);
 ```
 
----
-
-## Demo bauen & ausführen
+## Build and Run Demo
 
 ```bash
 cmake -B build && cmake --build build --target vkrt_demo -j8
