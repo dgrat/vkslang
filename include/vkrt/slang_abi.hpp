@@ -100,11 +100,11 @@ struct MatrixView {
     std::uint32_t cols = 0u;
 
     [[nodiscard]] constexpr bool empty() const noexcept { return data == 0 || rows == 0u || cols == 0u; }
-    [[nodiscard]] constexpr std::size_t elems() const noexcept { return static_cast<std::size_t>(rows) * cols; }
+    [[nodiscard]] constexpr std::size_t size() const noexcept { return static_cast<std::size_t>(rows) * cols; }
 
     template <typename U = T>
     [[nodiscard]] constexpr std::size_t bytes() const noexcept {
-        return elems() * sizeof(U);
+        return size() * sizeof(U);
     }
 
     // Returns a GPU sub-view over contiguous rows [first_row, first_row + row_count).
@@ -134,7 +134,7 @@ static_assert(offsetof(MatrixView<float>, data) == 0u && offsetof(MatrixView<flo
 namespace vkrt {
 
 // Sequential aligned sub-allocator for GPU BDA workspace & slab layouts.
-struct BumpLayout {
+struct SlabLayout {
     static constexpr std::size_t kDefaultAlign = 64u;
     std::uint64_t base_addr = 0;
     std::size_t total_bytes = 0;
@@ -159,5 +159,8 @@ struct BumpLayout {
         return {alloc_bytes(static_cast<std::size_t>(rows) * cols * sizeof(T)), rows, cols};
     }
 };
+
+// Backward-compatible alias for SlabLayout.
+using BumpLayout = SlabLayout;
 
 } // namespace vkrt

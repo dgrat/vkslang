@@ -12,7 +12,7 @@
 //                   populating `DemoAxpbyArgs` fields dynamically.
 // =============================================================================
 
-#include <vkrt/eval.hpp>      // Runtime API (no Vulkan headers needed)
+#include <vkrt/vkrt.hpp>      // Runtime API (no Vulkan headers needed)
 #include "demo_axpby_spv.hpp" // Auto-generated at build time from demo.slang
 
 // Generated header location:
@@ -72,15 +72,15 @@ int main() {
     // Way 1 (Easy): Auto-stage CPU data with `vkrt::eval`
     // -------------------------------------------------------------------------
     // Use this for simple tools or one-off calls: `vkrt::eval(dev, ...)` lazily
-    // allocates a default scratch arena, `stager.in()` uploads inputs,
-    // `stager.out_span()` downloads results, and the arena resets when done.
+    // allocates a default scratch arena, `io.in()` uploads inputs,
+    // `io.out_span()` downloads results, and the arena resets when done.
     std::vector<float> out_easy(kCount, 0.0f);
-    const bool ok_easy = vkrt::eval(dev, [&](vkrt::ArenaStager& stager) noexcept {
+    const bool ok_easy = vkrt::eval(dev, [&](vkrt::HostIO& io) noexcept {
         // Parameter style 1 (inline): pass each uniform struct directly as `{ ... }`,
         // or named as `{.input = {...}, .output = {...}}` (see Way 2 for dynamic `Args`).
         kDemoAxpby.launch(dev, grid,
-                          {.a = stager.in(a), .b = stager.in(b), .alpha_beta = {kAlpha, kBeta}},
-                          {.dst = stager.out_span(out_easy)});
+                          {.a = io.in(a), .b = io.in(b), .alpha_beta = {kAlpha, kBeta}},
+                          {.dst = io.out_span(out_easy)});
     });
     if (!ok_easy) {
         std::fprintf(stderr, "Way 1 (vkrt::eval) failed.\n");
@@ -107,9 +107,9 @@ int main() {
 
     {
         // Combined RAII guard: opens a compute batch + ArenaScope on the device's lazy
-        // default arena (or pass your own via `dev.batch(arena)`). Flushes GPU work
-        // first, then rewinds `gpu_tmp` in 0 ns.
-        vkrt::ArenaBatch guard = dev.arena_batch();
+        // default arena (or pass your own via `dev.scoped_batch(arena)`). Flushes GPU
+        // work first, then rewinds `gpu_tmp` in 0 ns.
+        vkrt::ScopedBatch guard = dev.scoped_batch();
         vkrt::ArenaView<float> gpu_tmp = guard.alloc<float>(kCount, 0.0f);
 
         // Parameter style 2 (dynamic `Args`): populate or update named shader parameters

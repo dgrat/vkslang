@@ -29,22 +29,22 @@ void demo_axpby(uint3 group_id : SV_GroupID, uint local_id : SV_GroupIndex,
 
 **C++ (`demo.cpp`):**
 ```cpp
-#include <vkrt/eval.hpp>
+#include <vkrt/vkrt.hpp>
 #include "demo_axpby_spv.hpp" // Auto-generated from demo.slang
 
 vkrt::ComputeDevice dev = vkrt::ComputeDevice::create();
 const vkrt::Grid grid = kDemoAxpby.grid_linear_2d(count);
 
-vkrt::eval(dev, [&](vkrt::ArenaStager& stager) noexcept {
+vkrt::eval(dev, [&](vkrt::HostIO& io) noexcept {
     // Style 1 (inline): pass uniform structs directly
     kDemoAxpby.launch(dev, grid,
-                      {.a = stager.in(a), .b = stager.in(b), .alpha_beta = {2.5f, -0.75f}},
-                      {.dst = stager.out_span(out)});
+                      {.a = io.in(a), .b = io.in(b), .alpha_beta = {2.5f, -0.75f}},
+                      {.dst = io.out_span(out)});
 
     // Style 2 (dynamic): populate named shader parameters via generated `<Kernel>Args`
     DemoAxpbyArgs args{};
-    args.input  = {.a = stager.in(a), .b = stager.in(b), .alpha_beta = {2.5f, -0.75f}};
-    args.output = {.dst = stager.out_span(out)};
+    args.input  = {.a = io.in(a), .b = io.in(b), .alpha_beta = {2.5f, -0.75f}};
+    args.output = {.dst = io.out_span(out)};
     kDemoAxpby.launch(dev, grid, args);
 });
 ```

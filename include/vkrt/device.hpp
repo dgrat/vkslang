@@ -17,7 +17,7 @@ namespace vkrt {
 struct DeviceImpl;
 class ComputeDevice;
 
-// Default lazy scratch arena capacity (16 MiB) for vkrt::eval(dev, fn) and dev.arena_batch().
+// Default lazy scratch arena capacity (16 MiB) for vkrt::eval(dev, fn) and dev.scoped_batch().
 inline constexpr std::size_t kDefaultArenaBytes = 16ULL << 20;
 
 // Non-movable RAII compute batch scope (symmetrical begin/flush or explicit async submit).
@@ -43,16 +43,16 @@ private:
     bool _submitted = false;
 };
 
-// Non-movable synchronous RAII compute batch + ScratchArena scope (flushes GPU work before rewinding arena).
-class ArenaBatch final {
+// Non-movable synchronous RAII compute batch + ScratchArena guard (flushes GPU work before rewinding arena).
+class ScopedBatch final {
 public:
-    ArenaBatch(ComputeDevice& dev, ScratchArena& arena) noexcept;
-    ~ArenaBatch() noexcept;
+    ScopedBatch(ComputeDevice& dev, ScratchArena& arena) noexcept;
+    ~ScopedBatch() noexcept;
 
-    ArenaBatch(const ArenaBatch&) = delete;
-    ArenaBatch& operator=(const ArenaBatch&) = delete;
-    ArenaBatch(ArenaBatch&&) = delete;
-    ArenaBatch& operator=(ArenaBatch&&) = delete;
+    ScopedBatch(const ScopedBatch&) = delete;
+    ScopedBatch& operator=(const ScopedBatch&) = delete;
+    ScopedBatch(ScopedBatch&&) = delete;
+    ScopedBatch& operator=(ScopedBatch&&) = delete;
 
     // Allocates count uninitialized elements of T from the arena with 256-byte alignment (0 ns bump).
     template <typename T>
@@ -75,6 +75,9 @@ private:
     ArenaScope _scope;
     bool _owns_batch = false;
 };
+
+// Backward-compatible alias for ScopedBatch.
+using ArenaBatch = ScopedBatch;
 
 // Hardware classification of a physical Vulkan device.
 enum class DeviceKind : std::uint8_t {
@@ -217,13 +220,16 @@ public:
     // Opens a scoped compute batch that automatically flushes on destruction.
     [[nodiscard]] Batch batch() noexcept { return Batch{*this}; }
 
-    // Opens a scoped synchronous compute batch + ScratchArena frame (flushes before rewinding arena).
-    [[nodiscard]] ArenaBatch batch(ScratchArena& arena) noexcept { return ArenaBatch{*this, arena}; }
+    // Opens a scoped synchronous compute batch + ScratchArena guard (flushes before rewinding arena).
+    [[nodiscard]] ScopedBatch scoped_batch(ScratchArena& arena) noexcept { return ScopedBatch{*this, arena}; }
 
     // Opens a scoped synchronous compute batch backed by the device's lazy default ScratchArena.
-    [[nodiscard]] ArenaBatch arena_batch(std::size_t min_arena_bytes = kDefaultArenaBytes) noexcept {
-        return ArenaBatch{*this, default_arena(min_arena_bytes)};
+    [[nodiscard]] ScopedBatch scoped_batch(std::size_t min_arena_bytes = kDefaultArenaBytes) noexcept {
+        return ScopedBatch{*this, default_arena(min_arena_bytes)};
     }
+
+    // Backward-compatible alias for scoped_batch(arena).
+    [[nodiscard]] ScopedBatch batch(ScratchArena& arena) noexcept { return scoped_batch(arena); }
 
     // Manual batch lifecycle controls (prefer RAII Batch where possible).
     void begin_batch() noexcept;
@@ -302,25 +308,25 @@ inline void Batch::flush() noexcept {
     _dev.flush_batch();
 }
 
-inline ArenaBatch::ArenaBatch(ComputeDevice& dev, ScratchArena& arena) noexcept
+inline ScopedBatch::ScopedBatch(ComputeDevice& dev, ScratchArena& arena) noexcept
     : _dev(dev), _scope(arena), _owns_batch(!dev.is_batching()) {
     if (_owns_batch) _dev.begin_batch();
 }
 
-inline ArenaBatch::~ArenaBatch() noexcept {
+inline ScopedBatch::~ScopedBatch() noexcept {
     flush();
 }
 
 template <typename T>
     requires (std::is_trivially_copyable_v<T> && sizeof(T) == 4u)
-inline ArenaView<T> ArenaBatch::alloc(std::size_t count, std::type_identity_t<T> init,
-                                      bool barrier_after) noexcept {
+inline ArenaView<T> ScopedBatch::alloc(std::size_t count, std::type_identity_t<T> init,
+                                       bool barrier_after) noexcept {
     ArenaView<T> view = _scope.alloc<T>(count);
     if (!view.empty()) _dev.fill(view.slice(), std::bit_cast<std::uint32_t>(init), barrier_after);
     return view;
 }
 
-inline void ArenaBatch::flush() noexcept {
+inline void ScopedBatch::flush() noexcept {
     if (_owns_batch) {
         _dev.flush_batch();
     } else {

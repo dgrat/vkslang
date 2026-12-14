@@ -25,13 +25,13 @@ template <typename T>
     return view;
 }
 
-// Scoped host-to-arena stager supporting structured (In, Out) kernel launches inside vkrt::eval.
-class ArenaStager final {
+// Scoped host-to-GPU I/O stager supporting structured (In, Out) kernel launches inside vkrt::eval.
+class HostIO final {
 public:
-    ArenaStager(ScratchArena& arena, ArenaScope& scope) noexcept : _arena(arena), _scope(scope) {}
+    HostIO(ScratchArena& arena, ArenaScope& scope) noexcept : _arena(arena), _scope(scope) {}
 
-    ArenaStager(const ArenaStager&) = delete;
-    ArenaStager& operator=(const ArenaStager&) = delete;
+    HostIO(const HostIO&) = delete;
+    HostIO& operator=(const HostIO&) = delete;
 
     // Uploads a contiguous host range into the scratch arena and returns its 64-bit BDA.
     template <std::ranges::contiguous_range R>
@@ -105,23 +105,26 @@ private:
     bool _ok = true;
 };
 
+// Backward-compatible alias for HostIO.
+using ArenaStager = HostIO;
+
 // Runs a structured kernel callback inside a scoped ScratchArena + Batch with automatic host staging.
 template <typename Fn>
-    requires std::invocable<Fn, ArenaStager&>
+    requires std::invocable<Fn, HostIO&>
 [[nodiscard]] bool eval(ComputeDevice& dev, ScratchArena& arena, Fn&& fn) noexcept {
     if (!dev || arena.empty()) return false;
     ArenaScope scope = arena.scope();
-    ArenaStager stager{arena, scope};
+    HostIO io{arena, scope};
     {
         Batch batch = dev.batch();
-        fn(stager);
+        fn(io);
     }
-    return stager.finish_downloads();
+    return io.finish_downloads();
 }
 
 // Convenience overload using the device's lazy default ScratchArena (allocates 16 MiB on first use).
 template <typename Fn>
-    requires std::invocable<Fn, ArenaStager&>
+    requires std::invocable<Fn, HostIO&>
 [[nodiscard]] bool eval(ComputeDevice& dev, Fn&& fn,
                         std::size_t min_arena_bytes = kDefaultArenaBytes) noexcept {
     if (!dev) return false;
