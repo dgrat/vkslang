@@ -49,8 +49,11 @@ public:
         return {_slice.addr + elem_offset * sizeof(T), static_cast<std::uint32_t>(len)};
     }
 
-    // Implicitly views an ArenaView<T> as a BufferSlice or Slang Span<T>.
+    // Implicitly views an ArenaView<T> as a BufferSlice, DevicePtr<T>, or Slang Span<T>.
     constexpr operator BufferSlice() const noexcept { return _slice; }
+    constexpr operator DevicePtr<std::remove_cv_t<T>>() const noexcept {
+        return DevicePtr<std::remove_cv_t<T>>{_slice.addr};
+    }
     constexpr operator slang::Span<std::remove_cv_t<T>>() const noexcept { return span(); }
 
 private:
@@ -59,6 +62,7 @@ private:
 };
 
 static_assert(std::is_convertible_v<ArenaView<float>, BufferSlice>);
+static_assert(std::is_convertible_v<ArenaView<float>, DevicePtr<float>>);
 static_assert(std::is_convertible_v<ArenaView<float>, slang::Span<float>>);
 
 class ScratchArena;

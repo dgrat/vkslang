@@ -8,7 +8,7 @@ Eigenständige, modell-agnostische Vulkan-1.3-Compute-Runtime hinter einer strik
 - **`Buffer<T>` & `BufferSlice`** ([buffer.hpp](buffer.hpp)): Move-only RAII-Buffer mit 64-Bit-BDA (`DevicePtr<T>` / `DevicePtr<const T>`), `upload`/`download`, impliziter Konvertierung nach `BufferSlice`/`slang::Span<T>` (`.span()` / `.slice()`) und opaker `const BufferImpl* impl()` (0 ns Overhead für `copy`/`fill`/`indirect`, kein `friend`, keine BDA-Registry).
 - **`ScratchArena`, `ArenaScope` & `ScopedBatch`** ([arena.hpp](arena.hpp), [device.hpp](device.hpp)): Linearer Bump-Suballocator (256-B-Alignment) über einen VRAM-Slab: 0 ns temporäre Allokation (`ArenaView<T>` mit elementbasiertem `.slice(off, count)` & impliziter Konvertierung nach `BufferSlice` / `slang::Span<T>`), automatisches Zurücksetzen am Scope-Ende; `dev.scoped_batch()` (lazy 16-MiB-Default-Arena) bzw. `dev.scoped_batch(arena)` kombiniert `Batch` + `ArenaScope` synchron in fester Reihenfolge.
 - **`KernelSpec<Blocks...>`** ([kernel.hpp](kernel.hpp)) & **`slang_abi.hpp`** ([slang_abi.hpp](slang_abi.hpp)): Automatisch aus SPIR-V generierte `0..N` `uniform`-Structs + `consteval` Scalar-Block-Layout (`<= 160 B`), `<Struct>_t`-Type-Aliases, `<Name>Args`-Aggregat mit Shader-Parameternamen, Workgroup-Größe aus `[numthreads]` und typisiertes `kernel.launch(dev, grid, ...)`.
-- **`eval` & `Batch`** ([eval.hpp](eval.hpp)): Symmetrischer RAII-`Batch` für den Hotpath + `HostIO` (`io.in(...)` / `io.out_span(...)`) für "Input rein → Result raus".
+- **`eval` & `Batch`** ([eval.hpp](eval.hpp)): Symmetrischer RAII-`Batch` für den Hotpath + `HostIO` (`io.in(...)` / `io.out(...)`) für "Input rein → Result raus".
 
 ---
 
@@ -25,7 +25,7 @@ Eigenständige, modell-agnostische Vulkan-1.3-Compute-Runtime hinter einer strik
 
 ## Beispiel 2: Modus A ("Input rein -> Result raus" mit `vkrt::eval` + `HostIO`)
 
-Für Prototypen, Tests oder Pack-Helfer ohne manuelles Buffer-Management. `vkrt::eval` legt `io.in(...)` und `io.out_span(...)` temporär in der `ScratchArena` an, lädt hoch, dispatcht, lädt zurück und setzt die Arena automatisch zurück.
+Für Prototypen, Tests oder Pack-Helfer ohne manuelles Buffer-Management. `vkrt::eval` legt `io.in(...)` und `io.out(...)` temporär in der `ScratchArena` an, lädt hoch, dispatcht, lädt zurück und setzt die Arena automatisch zurück.
 
 ```cpp
 vkrt::ComputeDevice dev = vkrt::ComputeDevice::create();
@@ -38,7 +38,7 @@ const vkrt::Grid grid = kDemoAxpby.grid_linear_2d(4096u);
 const bool ok = vkrt::eval(dev, [&](vkrt::HostIO& io) noexcept {
     kDemoAxpby.launch(dev, grid,
                       {.a = io.in(a), .b = io.in(b), .alpha_beta = {2.5f, -0.75f}},
-                      {.dst = io.out_span(out)});
+                      {.dst = io.out(out)});
 });
 ```
 
@@ -60,7 +60,7 @@ vkrt::Buffer<float> buf_out = dev.alloc_device<float>(count);
     vkrt::ArenaView<float> tmp = guard.alloc<float>(count, 0.0f); // optionales 4-B-Fill
 
     DemoAxpbyArgs args{};
-    args.input  = {.a = buf_a.addr(), .b = buf_b.addr(), .alpha_beta = {2.5f, -0.75f}};
+    args.input  = {.a = buf_a, .b = buf_b, .alpha_beta = {2.5f, -0.75f}};
     args.output = {.dst = tmp};
     kDemoAxpby.launch(dev, grid, args);
     dev.copy(tmp, buf_out); // Voll-Kopie via implizitem BufferSlice

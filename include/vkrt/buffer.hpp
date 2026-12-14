@@ -224,9 +224,11 @@ public:
         return {_raw.addr() + elem_offset * sizeof(T), static_cast<std::uint32_t>(len)};
     }
 
-    // Implicitly views an lvalue Buffer<T> as a BufferSlice or Slang Span<T> (rvalues deleted to prevent dangling).
+    // Implicitly views an lvalue Buffer<T> as a BufferSlice, DevicePtr<T>, or Slang Span<T> (rvalues deleted).
     operator BufferSlice() const & noexcept { return slice(); }
     operator BufferSlice() const && = delete;
+    operator DevicePtr<std::remove_cv_t<T>>() const & noexcept { return DevicePtr<std::remove_cv_t<T>>{_raw.addr()}; }
+    operator DevicePtr<std::remove_cv_t<T>>() const && = delete;
     operator slang::Span<std::remove_cv_t<T>>() const & noexcept { return span(); }
     operator slang::Span<std::remove_cv_t<T>>() const && = delete;
 
@@ -248,6 +250,9 @@ static_assert(std::is_convertible_v<const RawBuffer&, BufferSlice>);
 static_assert(!std::is_convertible_v<RawBuffer&&, BufferSlice>);
 static_assert(std::is_convertible_v<const Buffer<float>&, BufferSlice>);
 static_assert(!std::is_convertible_v<Buffer<float>&&, BufferSlice>);
+static_assert(std::is_convertible_v<const Buffer<float>&, DevicePtr<float>>);
+static_assert(!std::is_convertible_v<Buffer<float>&&, DevicePtr<float>>);
+static_assert(!std::is_convertible_v<std::uint64_t, DevicePtr<float>>);
 static_assert(std::is_convertible_v<const Buffer<float>&, slang::Span<float>>);
 static_assert(!std::is_convertible_v<Buffer<float>&&, slang::Span<float>>);
 

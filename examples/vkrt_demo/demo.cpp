@@ -73,14 +73,14 @@ int main() {
     // -------------------------------------------------------------------------
     // Use this for simple tools or one-off calls: `vkrt::eval(dev, ...)` lazily
     // allocates a default scratch arena, `io.in()` uploads inputs,
-    // `io.out_span()` downloads results, and the arena resets when done.
+    // `io.out()` downloads results, and the arena resets when done.
     std::vector<float> out_easy(kCount, 0.0f);
     const bool ok_easy = vkrt::eval(dev, [&](vkrt::HostIO& io) noexcept {
         // Parameter style 1 (inline): pass each uniform struct directly as `{ ... }`,
         // or named as `{.input = {...}, .output = {...}}` (see Way 2 for dynamic `Args`).
         kDemoAxpby.launch(dev, grid,
                           {.a = io.in(a), .b = io.in(b), .alpha_beta = {kAlpha, kBeta}},
-                          {.dst = io.out_span(out_easy)});
+                          {.dst = io.out(out_easy)});
     });
     if (!ok_easy) {
         std::fprintf(stderr, "Way 1 (vkrt::eval) failed.\n");
@@ -115,8 +115,8 @@ int main() {
         // Parameter style 2 (dynamic `Args`): populate or update named shader parameters
         // (`args.input`, `args.output`, or `DemoAxpbyIn_t` / `DemoAxpbyOut_t`) at runtime.
         DemoAxpbyArgs args{};
-        args.input.a          = gpu_a.addr();
-        args.input.b          = gpu_b.addr();
+        args.input.a          = gpu_a;
+        args.input.b          = gpu_b;
         args.input.alpha_beta = {kAlpha, kBeta};
         args.output.dst       = gpu_tmp;
         kDemoAxpby.launch(dev, grid, args);

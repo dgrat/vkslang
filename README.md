@@ -39,12 +39,12 @@ vkrt::eval(dev, [&](vkrt::HostIO& io) noexcept {
     // Style 1 (inline): pass uniform structs directly
     kDemoAxpby.launch(dev, grid,
                       {.a = io.in(a), .b = io.in(b), .alpha_beta = {2.5f, -0.75f}},
-                      {.dst = io.out_span(out)});
+                      {.dst = io.out(out)});
 
     // Style 2 (dynamic): populate named shader parameters via generated `<Kernel>Args`
     DemoAxpbyArgs args{};
     args.input  = {.a = io.in(a), .b = io.in(b), .alpha_beta = {2.5f, -0.75f}};
-    args.output = {.dst = io.out_span(out)};
+    args.output = {.dst = io.out(out)};
     kDemoAxpby.launch(dev, grid, args);
 });
 ```

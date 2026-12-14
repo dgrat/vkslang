@@ -33,50 +33,31 @@ public:
     HostIO(const HostIO&) = delete;
     HostIO& operator=(const HostIO&) = delete;
 
-    // Uploads a contiguous host range into the scratch arena and returns its 64-bit BDA.
+    // Uploads a contiguous host range into the scratch arena (converts to DevicePtr<T>, Span<T>, BufferSlice).
     template <std::ranges::contiguous_range R>
         requires std::is_trivially_copyable_v<std::ranges::range_value_t<R>>
-    [[nodiscard]] std::uint64_t in(const R& host_data) noexcept {
+    [[nodiscard]] auto in(const R& host_data) noexcept -> ArenaView<std::remove_cv_t<std::ranges::range_value_t<R>>> {
         using Elem = std::remove_cv_t<std::ranges::range_value_t<R>>;
         const std::span<const Elem> span_in{host_data};
         const ArenaView<Elem> view = stage_in<Elem>(_arena, _scope, span_in);
         if (view.empty() && !span_in.empty()) _ok = false;
-        return view.addr();
+        return view;
     }
 
-    // Uploads a contiguous host range into the scratch arena and returns a Slang Span<Elem>.
-    template <std::ranges::contiguous_range R>
-        requires std::is_trivially_copyable_v<std::ranges::range_value_t<R>>
-    [[nodiscard]] auto in_span(const R& host_data) noexcept {
-        using Elem = std::remove_cv_t<std::ranges::range_value_t<R>>;
-        const std::span<const Elem> span_in{host_data};
-        return slang::Span<Elem>{in(span_in), static_cast<std::uint32_t>(span_in.size())};
-    }
-
-    // Allocates an output slice in the scratch arena, schedules post-batch download, and returns its 64-bit BDA.
+    // Allocates an output slice in the scratch arena and schedules post-batch download.
     template <std::ranges::contiguous_range R>
         requires (!std::is_const_v<std::remove_reference_t<std::ranges::range_reference_t<R>>> &&
                   std::is_trivially_copyable_v<std::ranges::range_value_t<R>>)
-    [[nodiscard]] std::uint64_t out(R&& host_dst) noexcept {
+    [[nodiscard]] auto out(R&& host_dst) noexcept -> ArenaView<std::remove_cv_t<std::ranges::range_value_t<R>>> {
         using Elem = std::remove_cv_t<std::ranges::range_value_t<R>>;
         const std::span<Elem> span_out{host_dst};
         const ArenaView<Elem> view = _scope.alloc<Elem>(span_out.size());
         if ((view.empty() && !span_out.empty()) || _download_count >= _downloads.size()) {
             _ok = false;
-            return 0ULL;
+            return {};
         }
         _downloads[_download_count++] = {std::as_writable_bytes(span_out), view.slice().offset};
-        return view.addr();
-    }
-
-    // Allocates an output slice in the scratch arena, schedules download, and returns a Slang Span<Elem>.
-    template <std::ranges::contiguous_range R>
-        requires (!std::is_const_v<std::remove_reference_t<std::ranges::range_reference_t<R>>> &&
-                  std::is_trivially_copyable_v<std::ranges::range_value_t<R>>)
-    [[nodiscard]] auto out_span(R&& host_dst) noexcept {
-        using Elem = std::remove_cv_t<std::ranges::range_value_t<R>>;
-        const std::span<Elem> span_out{host_dst};
-        return slang::Span<Elem>{out(span_out), static_cast<std::uint32_t>(span_out.size())};
+        return view;
     }
 
     // Downloads all scheduled output buffers after compute batch completion.

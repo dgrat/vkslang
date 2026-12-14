@@ -8,23 +8,6 @@
 
 namespace vkrt::slang {
 
-// Readable 64-bit PhysicalStorageBuffer pointer aliases preserving pointee types in IntelliSense.
-// DeviceAddr and Span<T> are defined in <vkrt/buffer.hpp> and re-exposed in vkrt::slang.
-using FloatPtr   = std::uint64_t;
-using Float2Ptr  = std::uint64_t;
-using Float3Ptr  = std::uint64_t;
-using Float4Ptr  = std::uint64_t;
-using HalfPtr    = std::uint64_t;
-using Bf16Ptr    = std::uint64_t;
-using U8Ptr      = std::uint64_t;
-using U16Ptr     = std::uint64_t;
-using U32Ptr     = std::uint64_t;
-using I32Ptr     = std::uint64_t;
-using U64Ptr     = std::uint64_t;
-using Uvec2Ptr   = std::uint64_t;
-using Uvec3Ptr   = std::uint64_t;
-using Uvec4Ptr   = std::uint64_t;
-
 // 4-byte-aligned vector PODs matching Vulkan -fvk-use-scalar-layout.
 struct Float2 {
     float x = 0.0f;
@@ -89,6 +72,23 @@ static_assert(sizeof(Uint4) == 16u && alignof(Uint4) == 4u);
 static_assert(sizeof(Int2) == 8u && alignof(Int2) == 4u);
 static_assert(sizeof(Int3) == 12u && alignof(Int3) == 4u);
 static_assert(sizeof(Int4) == 16u && alignof(Int4) == 4u);
+
+// Typed 64-bit PhysicalStorageBuffer pointer aliases (explicit from raw uint64_t).
+// DeviceAddr and Span<T> are defined in <vkrt/buffer.hpp> and re-exposed in vkrt::slang.
+using FloatPtr   = DevicePtr<float>;
+using Float2Ptr  = DevicePtr<Float2>;
+using Float3Ptr  = DevicePtr<Float3>;
+using Float4Ptr  = DevicePtr<Float4>;
+using HalfPtr    = DevicePtr<std::uint16_t>;
+using Bf16Ptr    = DevicePtr<std::uint16_t>;
+using U8Ptr      = DevicePtr<std::uint8_t>;
+using U16Ptr     = DevicePtr<std::uint16_t>;
+using U32Ptr     = DevicePtr<std::uint32_t>;
+using I32Ptr     = DevicePtr<std::int32_t>;
+using U64Ptr     = DevicePtr<std::uint64_t>;
+using Uvec2Ptr   = DevicePtr<Uint2>;
+using Uvec3Ptr   = DevicePtr<Uint3>;
+using Uvec4Ptr   = DevicePtr<Uint4>;
 
 // 2D row-major BDA matrix view matching Slang MatrixView<T> (16 B scalar layout).
 template <typename T = float>
